@@ -1,0 +1,11 @@
+FROM golang:1.26 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY main.go tools.go ./
+RUN CGO_ENABLED=0 go build -trimpath -o /gateway .
+FROM scratch
+COPY --from=build /gateway /gateway
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/gateway"]
