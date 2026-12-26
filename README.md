@@ -17,7 +17,7 @@ Connect a server-side Streamable HTTP client to http://127.0.0.1:8080/mcp with A
 
 Build with `docker build -t gateway .`. For a self-contained static Linux adapter matching the target architecture, mount an executable file and an existing dedicated state directory. Set ADAPTER and STATE_DIR to absolute host paths. Prepare the state directory with mode 0700 and owner 65532. Provide API_KEY through the environment.
 
-    docker run --rm -p 127.0.0.1:8080:8080 -e API_KEY \
+    docker run --rm --init -p 127.0.0.1:8080:8080 -e API_KEY \
       -e CLI_COMMAND=/adapter -e CLI_STATE=/state \
       -v "$ADAPTER:/adapter:ro" -v "$STATE_DIR:/state" gateway
 
@@ -33,10 +33,10 @@ For scripts, build a separate local image using this Dockerfile with gateway alr
 
 Build the example locally as gateway-runtime. Use a read-only mount for the adapter directory and a writable state volume.
 
-    docker run --rm -p 127.0.0.1:8080:8080 -e API_KEY \
+    docker run --rm --init -p 127.0.0.1:8080:8080 -e API_KEY \
       -v "$ADAPTER_DIR:/adapter:ro" -v "$STATE_DIR:/state" gateway-runtime
 
-CLI_COMMAND and CLI_STATE must be absolute. CLI_ARGS is a JSON array of fixed prefix arguments. The gateway passes HOME (CLI_STATE), PATH and LANG to the child. Supply authorization through an operator-controlled session under HOME. A CLI relying on platform-specific credential injection needs a compatible authorized adapter. Confirm persistence and concurrency safety before use. Use one replica with a persistent volume and Recreate updates. Keep each account isolated. Restart when switching accounts. Restrict access to process arguments because search locations appear there.
+CLI_COMMAND and CLI_STATE must be absolute. CLI_ARGS is a JSON array of fixed prefix arguments. The gateway passes HOME (CLI_STATE), PATH and LANG to the child. Supply authorization through an operator-controlled session under HOME. A CLI relying on platform-specific credential injection needs a compatible authorized adapter. Confirm persistence and concurrency safety before use. Use one replica with a persistent volume and Recreate updates. Keep each account isolated. Restart when switching accounts. Use a container init to reap orphaned grandchildren. The gateway creates a dedicated process group per invocation on Linux and macOS and terminates it before reaping the direct child. Adapters must keep helpers in that group. Restrict access to process arguments because search locations appear there.
 
 ## Tools and adapter contract
 

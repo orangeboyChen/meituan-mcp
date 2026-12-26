@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -83,23 +84,56 @@ var failed = errors.New("cli_failure")
 var invalid = errors.New("invalid_arguments")
 
 func (c command) Run(ctx context.Context, args ...string) (reply, error) {
-	cmd := exec.CommandContext(ctx, c.path, append(c.args, args...)...)
+	if ctx.Err() != nil {
+		return reply{}, failed
+	}
+	cmd := exec.Command(c.path, append(c.args, args...)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = []string{"HOME=" + c.state, "PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8"}
-	cmd.WaitDelay = time.Second
-	out, e := cmd.StdoutPipe()
-	if e != nil {
+	out, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
 		return reply{}, failed
 	}
-	if cmd.Start() != nil {
-		return reply{}, failed
-	}
+	pid := cmd.Process.Pid
+	exited := make(chan error, 1)
+	go func() { exited <- observeExit(pid) }()
 	const limit = 1 << 20
-	b, e := io.ReadAll(io.LimitReader(out, limit+1))
-	if e != nil || len(b) > limit {
-		_ = cmd.Process.Kill()
+	var data []byte
+	read := make(chan error, 1)
+	go func() {
+		var err error
+		data, err = io.ReadAll(io.LimitReader(out, limit+1))
+		if len(data) > limit {
+			err = failed
+		}
+		read <- err
+	}()
+
+	// A descendant can retain stdout after the leader exits, or the leader
+	// can close stdout early. Wait for both signals under the same deadline.
+	var problem error
+	for problem == nil && (read != nil || exited != nil) {
+		select {
+		case problem = <-read:
+			read = nil
+		case problem = <-exited:
+			exited = nil
+		case <-ctx.Done():
+			problem = ctx.Err()
+		}
+	}
+	// The unreaped leader pins the private group ID. Never signal it after Wait.
+	// Close our pipe too, so even a detached writer cannot delay cancellation.
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	_ = out.Close()
+	if read != nil {
+		<-read
+	}
+	if exited != nil {
+		<-exited
 	}
 	var v reply
-	if cmd.Wait() != nil || e != nil || len(b) > limit || json.Unmarshal(b, &v) != nil || !v.accepted(args[0]) {
+	if cmd.Wait() != nil || problem != nil || ctx.Err() != nil || json.Unmarshal(data, &v) != nil || !v.accepted(args[0]) {
 		return reply{}, failed
 	}
 	return v, nil

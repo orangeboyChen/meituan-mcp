@@ -1,5 +1,6 @@
 *
 !main.go
 !tools.go
+!exit_linux.go
 !go.mod
 !go.sum
