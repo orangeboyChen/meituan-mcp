@@ -6,6 +6,13 @@ export API_KEY="$(openssl rand -hex 32)"
 id=$(docker run --rm -d -p 127.0.0.1::8080 -e API_KEY gateway-smoke)
 trap 'docker stop -t 1 "$id" >/dev/null' EXIT
 endpoint="http://$(docker port "$id" 8080/tcp)/mcp"
+# Wait for the listener before sending MCP requests on emulated runners.
+attempt=0
+until [ "$(curl -s --max-time 2 -o /dev/null -w '%{http_code}' -X POST "$endpoint" || true)" = 401 ]; do
+ attempt=$((attempt+1))
+ [ "$attempt" -lt 15 ] || exit 1
+ sleep 1
+done
 rpc(){
  curl -fsS --retry 5 --retry-connrefused --max-time 10 -H "Authorization: Bearer $API_KEY" -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' --data "$1" "$endpoint"
 }
@@ -13,4 +20,5 @@ rpc '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"
 rpc '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' | grep -q search_products
 rpc '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_products","arguments":{"keyword":"sample","address":"Synthetic City"}}}' | grep -q '"salePrice":12.50'
 rpc '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"claim_coupons","arguments":{"confirmed":true}}}' | grep -q '"error":'
+rpc '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"search_products","arguments":{"keyword":"sample","lat":0,"lng":0,"city_id":1,"page":2,"query_id":"Q","request_id":"R","page_size":5,"max_distance_km":15}}}' | grep -q '"request_id":"R2"'
 echo "Container HTTP smoke passed"

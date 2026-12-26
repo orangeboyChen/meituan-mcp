@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"testing"
@@ -57,6 +58,25 @@ func TestOptionalPrice(t *testing.T) {
 		var fields map[string]json.RawMessage
 		if err != nil || json.Unmarshal(data, &fields) != nil || string(fields["salePrice"]) != tc.want {
 			t.Fatal("incorrect price projection")
+		}
+	}
+}
+
+func TestSessionSignals(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, body string
+		want       error
+	}{
+		{"check-login", `{"ok":false,"error":"NO_TOKEN"}`, loginRequired},
+		{"auth-get-code", `{"ok":false,"error":"AUTH_ERROR"}`, failed},
+		{"auth-poll-token", `{"ok":false,"error":"POLL_FAILED"}`, authorizationPending},
+		{"auth-poll-token", `{"ok":false,"error":"AUTH_ERROR"}`, failed},
+	} {
+		cli := command{"/bin/sh", dir, []string{"-c", "echo '" + tc.body + "'; exit 1"}}
+		v, err := cli.Run(context.Background(), tc.name)
+		if err != tc.want || v.Error != "" {
+			t.Fatal("unexpected authorization mapping")
 		}
 	}
 }

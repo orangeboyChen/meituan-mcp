@@ -19,11 +19,16 @@ import (
 )
 
 type input struct {
-	Keyword string   `json:"keyword"`
-	Address string   `json:"address,omitempty"`
-	Lat     *float64 `json:"lat,omitempty"`
-	Lng     *float64 `json:"lng,omitempty"`
-	City    int      `json:"city_id,omitempty"`
+	Keyword     string   `json:"keyword"`
+	Address     string   `json:"address,omitempty"`
+	Lat         *float64 `json:"lat,omitempty"`
+	Lng         *float64 `json:"lng,omitempty"`
+	City        int      `json:"city_id,omitempty"`
+	Page        *int     `json:"page,omitempty"`
+	PageSize    *int     `json:"page_size,omitempty"`
+	QueryID     string   `json:"query_id,omitempty"`
+	RequestID   string   `json:"request_id,omitempty"`
+	MaxDistance *float64 `json:"max_distance_km,omitempty"`
 }
 type city struct {
 	City int `json:"city_id"`
@@ -66,7 +71,7 @@ func add[T any](s *gateway, name, description string, read bool, f func(context.
 			if errors.Is(e, loginRequired) {
 				message = "login_required: Call check_login with {} now in a private channel without asking for login status. If already authenticated, retry the read once. Otherwise show both the QR image and link privately. After the user authorizes, call check_login once. Retry only the original read once. Never replay writes or reuse consent."
 				if !s.login {
-					message = "login_required: This client lacks login access. Ask the operator to enable login for this account."
+					message = "login_required: This client lacks login access. Use the authorized write client for this account."
 				}
 			}
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}, nil, nil
@@ -90,7 +95,7 @@ type gateway struct {
 	login bool
 }
 
-// Both access keys use the same CLI account. Serialize authorization across
+// One CLI account is shared by both keys. Serialize authorization across
 // requests without retaining any credentials in the HTTP server.
 type loginSession struct {
 	cli     runner
@@ -108,14 +113,14 @@ func (l *loginSession) check(ctx context.Context, _ struct{}) (result, error) {
 	}
 	if l.link != "" && time.Now().Before(l.expires) {
 		_, err := l.cli.Run(ctx, "auth-poll-token")
-		if errors.Is(err, loginRequired) && time.Now().Before(l.expires) {
+		if (errors.Is(err, authorizationPending) || errors.Is(err, loginRequired)) && time.Now().Before(l.expires) {
 			return result{"completed": false, "status": "authorization_required", "authorization_url": l.link}, nil
 		}
 		if err == nil {
 			l.link = ""
 			return result{"completed": true, "status": "logged_in"}, nil
 		}
-		if !errors.Is(err, loginRequired) {
+		if !errors.Is(err, loginRequired) && !errors.Is(err, authorizationPending) {
 			return nil, failed
 		}
 	}
@@ -140,7 +145,7 @@ func register(server *mcp.Server, session *loginSession, write, orders, login bo
 	c := session.cli
 	s := &gateway{server, login}
 	b := &service{runner: c, previews: map[string]pending{}}
-	add(s, "search_products", "Supply keyword and either city-qualified address alone or lat, lng and positive city_id together. Use only user-provided locations.", true, b.search)
+	add(s, "search_products", "Supply keyword and either city-qualified address alone or lat, lng and positive city_id together. Use only user-provided locations. For page > 1 reuse both query_id and request_id from the previous result and keep the same filters. Defaults: page 1, page_size 10, max_distance_km 8.", true, b.search)
 	add(s, "hotwords", "Get popular keywords for a positive city_id.", true, func(ctx context.Context, i city) (result, error) {
 		if i.City <= 0 {
 			return nil, invalid
@@ -184,7 +189,25 @@ func valid(s string) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= 256 && !strings.HasPrefix(s, "-") && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 func (b *service) search(ctx context.Context, i input) (result, error) {
-	if !valid(i.Keyword) {
+	page := 1
+	if i.Page != nil {
+		page = *i.Page
+	}
+	// Keep integer flags portable and exclude the CLI's unknown-distance sentinel.
+	const maxInt32 = 1<<31 - 1
+	if !valid(i.Keyword) || page < 1 || page > maxInt32 {
+		return nil, invalid
+	}
+	if i.PageSize != nil && (*i.PageSize < 1 || *i.PageSize > maxInt32) {
+		return nil, invalid
+	}
+	if i.MaxDistance != nil && !(*i.MaxDistance > 0 && *i.MaxDistance < 999) {
+		return nil, invalid
+	}
+	if page == 1 && (i.QueryID != "" || i.RequestID != "") {
+		return nil, invalid
+	}
+	if page > 1 && (!valid(i.QueryID) || !valid(i.RequestID) || strings.IndexFunc(i.QueryID+i.RequestID, unicode.IsSpace) >= 0) {
 		return nil, invalid
 	}
 	if i.Address != "" {
@@ -206,13 +229,45 @@ func (b *service) search(ctx context.Context, i input) (result, error) {
 	if i.City <= 0 || i.Lat == nil || i.Lng == nil || !(*i.Lat >= -90 && *i.Lat <= 90 && *i.Lng >= -180 && *i.Lng <= 180) {
 		return nil, invalid
 	}
-	v, e := b.Run(ctx, "search", "--keyword", i.Keyword, "--lat", strconv.FormatFloat(*i.Lat, 'f', -1, 64), "--lng", strconv.FormatFloat(*i.Lng, 'f', -1, 64), "--city-id", strconv.Itoa(i.City))
+	args := []string{"search", "--keyword", i.Keyword, "--lat", strconv.FormatFloat(*i.Lat, 'f', -1, 64), "--lng", strconv.FormatFloat(*i.Lng, 'f', -1, 64), "--city-id", strconv.Itoa(i.City)}
+	if i.Page != nil {
+		args = append(args, "--page", strconv.Itoa(page))
+	}
+	if i.PageSize != nil {
+		args = append(args, "--page-size", strconv.Itoa(*i.PageSize))
+	}
+	if page > 1 {
+		args = append(args, "--query-id", i.QueryID, "--request-id", i.RequestID)
+	}
+	if i.MaxDistance != nil {
+		args = append(args, "--max-distance-km", strconv.FormatFloat(*i.MaxDistance, 'f', -1, 64))
+	}
+	v, e := b.Run(ctx, args...)
+	if e != nil {
+		return nil, e
+	}
 	for idx, p := range v.ProductList {
 		if strings.HasPrefix(p.SalePrice.String(), "-") {
 			v.ProductList[idx].SalePrice = ""
 		}
 	}
-	return result{"products": v.ProductList, "city_id": i.City, "currency": "CNY", "price_basis": "salePrice is the displayed group-buy price in yuan per offer, when available. Final payable amount is unverified."}, e
+	out := result{"products": v.ProductList, "city_id": i.City, "currency": "CNY", "price_basis": "salePrice is the displayed group-buy price in yuan per offer, when available. Final payable amount is unverified."}
+	if v.Page > 0 {
+		out["page"] = v.Page
+	}
+	if v.PageSize > 0 {
+		out["page_size"] = v.PageSize
+	}
+	if v.Last != nil {
+		out["is_last_page"] = *v.Last
+	}
+	if v.QueryID != "" {
+		out["query_id"] = v.QueryID
+	}
+	if v.RequestID != "" {
+		out["request_id"] = v.RequestID
+	}
+	return out, nil
 }
 
 var idPattern = regexp.MustCompile("^[a-zA-Z0-9_]{1,96}$")

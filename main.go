@@ -35,6 +35,11 @@ type reply struct {
 	Lat         json.Number
 	Lng         json.Number
 	ProductList []product
+	Last        *bool  `json:"isLastPage"`
+	QueryID     string `json:"queryId"`
+	RequestID   string `json:"requestId"`
+	Page        int    `json:"page"`
+	PageSize    int    `json:"pageSize"`
 	HotWords    []string
 	Logged      *bool
 	Type, URL   string
@@ -81,15 +86,33 @@ func (v reply) accepted(name string) bool {
 
 type quote struct{ ProductID, PoiID, ProductName, PoiName, Total, Currency, Validity, Reference string }
 
+var authorizationPending = errors.New("authorization_pending")
 var loginRequired = errors.New("login_required")
 var failed = errors.New("cli_failure")
 var invalid = errors.New("invalid_arguments")
 
-func (c command) Run(ctx context.Context, args ...string) (reply, error) {
-	if ctx.Err() != nil {
+// One gateway owns one state directory. Both keys share this queue because
+// even a search can invalidate a cached session. Waiting uses the tool budget.
+type stateRunner struct {
+	runner
+	gate chan struct{}
+}
+
+func (s *stateRunner) Run(ctx context.Context, args ...string) (reply, error) {
+	select {
+	case s.gate <- struct{}{}:
+		defer func() { <-s.gate }()
+	case <-ctx.Done():
 		return reply{}, failed
 	}
-	cmd := exec.Command(c.path, append(c.args, args...)...)
+	return s.runner.Run(ctx, args...)
+}
+
+func (c command) Run(ctx context.Context, args ...string) (reply, error) {
+	if len(args) == 0 || ctx.Err() != nil {
+		return reply{}, failed
+	}
+	cmd := exec.Command(c.path, append(c.args[:len(c.args):len(c.args)], args...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = []string{"HOME=" + c.state, "PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8"}
 	out, err := cmd.StdoutPipe()
@@ -139,7 +162,10 @@ func (c command) Run(ctx context.Context, args ...string) (reply, error) {
 	if problem != nil || ctx.Err() != nil || json.Unmarshal(data, &v) != nil {
 		return reply{}, failed
 	}
-	if (args[0] == "auth-poll-token" && v.Error == "POLL_FAILED") || v.Error == "NO_TOKEN" || v.Error == "RE_LOGIN" || v.Code.String() == "401" {
+	if args[0] == "auth-poll-token" && v.Error == "POLL_FAILED" {
+		return reply{}, authorizationPending
+	}
+	if v.Error == "NO_TOKEN" || v.Error == "RE_LOGIN" || v.Code.String() == "401" {
 		return reply{}, loginRequired
 	}
 	if exitErr != nil || !v.accepted(args[0]) {
@@ -161,13 +187,13 @@ func (w privateResponse) Write(p []byte) (int, error) {
 func (w privateResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func handler(cli runner, key, write string, orders bool) http.Handler {
 	mux := http.NewServeMux()
-	login := &loginSession{cli: cli, gate: make(chan struct{}, 1)}
+	login := &loginSession{cli: &stateRunner{runner: cli, gate: make(chan struct{}, 1)}, gate: make(chan struct{}, 1)}
 	for _, k := range []string{key, write} {
 		if k == "" {
 			continue
 		}
 		s := mcp.NewServer(&mcp.Implementation{Name: "meituan-mcp", Version: "1.0.0"}, nil)
-		register(s, login, k == write, orders, k == write || os.Getenv("ENABLE_LOGIN") == "true")
+		register(s, login, k == write, orders, k == write)
 		h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 		expected := sha256.Sum256([]byte("Bearer " + k))
 		mux.Handle("/"+map[bool]string{true: "write", false: "read"}[k == write], http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

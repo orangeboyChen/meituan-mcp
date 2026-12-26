@@ -22,7 +22,7 @@ func TestService(t *testing.T) { RegisterFailHandler(Fail); RunSpecs(t, "Adapter
 var _ = Describe("Gateway", func() {
 	It("uses independent HTTP requests for discovery and execution", func() {
 		path, _ := filepath.Abs("fake.sh")
-		GinkgoT().Setenv("ENABLE_LOGIN", "true")
+		GinkgoT().Setenv("ENABLE_LOGIN", "true") // Legacy settings cannot grant write access.
 		state := GinkgoT().TempDir()
 		parent := httptest.NewServer(handler(command{path, state, nil}, "read", "write", true))
 		defer parent.Close()
@@ -66,8 +66,10 @@ var _ = Describe("Gateway", func() {
 			return call(key, "tools/call", `{"name":"`+name+`","arguments":`+args+`}`, 200)
 		}
 		Expect(tool("read", "claim_coupons", `{"confirmed":true}`)).To(ContainSubstring("error"))
-		Expect(tool("read", "search_products", `{"keyword":"expired","lat":0,"lng":0,"city_id":1}`)).To(ContainSubstring("Call check_login"))
-		link := tool("read", "check_login", "{}")
+		Expect(call("read", "tools/list", "{}", 200)).NotTo(ContainSubstring("check_login"))
+		Expect(tool("read", "check_login", "{}")).To(ContainSubstring("error"))
+		Expect(tool("write", "search_products", `{"keyword":"expired","lat":0,"lng":0,"city_id":1}`)).To(ContainSubstring("Call check_login"))
+		link := tool("write", "check_login", "{}")
 		Expect(link).To(ContainSubstring("authorization_url"))
 		Expect(link).To(ContainSubstring("image/png"))
 		Expect(link).To(ContainSubstring("iVBOR"))
@@ -83,13 +85,24 @@ var _ = Describe("Gateway", func() {
 			}
 			Expect(os.Remove(file)).To(Succeed())
 		}
-		Expect(tool("read", "check_login", "{}")).To(ContainSubstring("logged_in"))
-		Expect(tool("read", "check_login", "{}")).To(ContainSubstring(`"completed":true`))
-		for name, args := range map[string]string{"search_products": `{"keyword":"sample","address":"Synthetic City"}`, "hotwords": `{"city_id":1}`, "check_login": "{}"} {
+		Expect(tool("write", "check_login", "{}")).To(ContainSubstring("logged_in"))
+		Expect(tool("write", "check_login", "{}")).To(ContainSubstring(`"completed":true`))
+		for name, args := range map[string]string{"search_products": `{"keyword":"sample","address":"Synthetic City"}`, "hotwords": `{"city_id":1}`} {
 			Expect(tool("write", name, args)).To(ContainSubstring("structuredContent"), name)
 		}
 		Expect(tool("read", "search_products", `{"keyword":"a","lat":0,"lng":0,"city_id":1}`)).To(ContainSubstring("Sample"))
 		Expect(tool("read", "search_products", `{"keyword":"a","lat":0,"lng":0,"city_id":1}`)).To(ContainSubstring(`"salePrice":12.50`))
+		first := tool("read", "search_products", `{"keyword":"sample","address":"Synthetic City"}`)
+		Expect(first).To(ContainSubstring(`"is_last_page":false`))
+		Expect(first).To(ContainSubstring(`"request_id":"R"`))
+		next := tool("read", "search_products", `{"keyword":"sample","lat":0,"lng":0,"city_id":1,"page":2,"page_size":5,"query_id":"Q","request_id":"R","max_distance_km":15}`)
+		Expect(next).To(ContainSubstring(`"is_last_page":true`))
+		Expect(next).To(ContainSubstring(`"request_id":"R2"`))
+		Expect(next).To(ContainSubstring(`"page_size":5`))
+		Expect(next).NotTo(ContainSubstring(`"salePrice":`))
+		for _, fields := range []string{`"page":0`, `"page":2`, `"page":2,"request_id":"R"`, `"page":2,"query_id":"Q"`, `"page":2,"query_id":"--flag","request_id":"R"`, `"page":2,"query_id":"Q","request_id":"a b"`, `"page":1,"request_id":"R"`, `"page_size":0`, `"page_size":2147483648`, `"page":2147483648`, `"max_distance_km":0`, `"max_distance_km":999`, `"max_distance_km":-0.01`} {
+			Expect(tool("read", "search_products", `{"keyword":"sample","address":"Synthetic City",`+fields+"}")).To(ContainSubstring("invalid_arguments"))
+		}
 		for _, args := range []string{`{"keyword":"x","address":"demo","lat":0}`, `{"keyword":""}`, `{"keyword":"a"}`} {
 			Expect(tool("read", "search_products", args)).To(ContainSubstring("invalid_arguments"))
 		}

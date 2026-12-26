@@ -3,7 +3,12 @@ set -eu
 case "$1" in
  location-by-address) echo '{"ok":true,"cityId":1,"lat":0,"lng":0}' ;;
  search) if [ "$3" = "expired" ]; then echo '{"ok":false,"error":"NO_TOKEN"}'; exit 1; fi
- echo '{"ok":true,"productList":[{"productId":"A","poiId":"B","productName":"Sample","poiName":"Demo","salePrice":12.50,"imageUrl":"https://example.invalid/sample"}]}' ;;
+ if [ "${10:-}" = "--page" ] && [ "${11:-}" = "2" ]; then
+ [ "$*" = "search --keyword sample --lat 0 --lng 0 --city-id 1 --page 2 --page-size 5 --query-id Q --request-id R --max-distance-km 15" ] || exit 2
+ echo '{"ok":true,"success":true,"productList":[{"productId":"C","poiId":"D"}],"isLastPage":true,"queryId":"Q","requestId":"R2","page":2,"pageSize":5}'
+ exit 0
+ fi
+ echo '{"ok":true,"success":true,"isLastPage":false,"queryId":"Q","requestId":"R","page":1,"pageSize":10,"productList":[{"productId":"A","poiId":"B","productName":"Sample","poiName":"Demo","salePrice":12.50,"imageUrl":"https://example.invalid/sample"}]}' ;;
  hotword) echo '{"ok":true,"hotWords":["sample"]}' ;;
  auth-get-code) if [ -f "$HOME/mock-session" ]; then echo '{"ok":true,"type":"token","ignored":"discarded"}'; exit 0; fi
  echo '{"ok":true,"ignored":"discarded","type":"auth_link","url":"https://example.invalid/"}' ;;
