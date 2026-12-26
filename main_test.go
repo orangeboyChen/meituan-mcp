@@ -22,7 +22,9 @@ func TestService(t *testing.T) { RegisterFailHandler(Fail); RunSpecs(t, "Adapter
 var _ = Describe("Gateway", func() {
 	It("uses independent HTTP requests for discovery and execution", func() {
 		path, _ := filepath.Abs("fake.sh")
-		parent := httptest.NewServer(handler(command{path, GinkgoT().TempDir(), nil}, "read", "write", true))
+		GinkgoT().Setenv("ENABLE_LOGIN", "true")
+		state := GinkgoT().TempDir()
+		parent := httptest.NewServer(handler(command{path, state, nil}, "read", "write", true))
 		defer parent.Close()
 		call := func(key, method, params string, status int) string {
 			req, _ := http.NewRequest("POST", parent.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":`+params+`}`))
@@ -64,7 +66,26 @@ var _ = Describe("Gateway", func() {
 			return call(key, "tools/call", `{"name":"`+name+`","arguments":`+args+`}`, 200)
 		}
 		Expect(tool("read", "claim_coupons", `{"confirmed":true}`)).To(ContainSubstring("error"))
-		for name, args := range map[string]string{"search_products": `{"keyword":"sample","address":"Synthetic City"}`, "hotwords": `{"city_id":1}`, "get_login_status": "{}", "start_login": `{"confirmed":true}`, "poll_login": "{}"} {
+		Expect(tool("read", "search_products", `{"keyword":"expired","lat":0,"lng":0,"city_id":1}`)).To(ContainSubstring("Call check_login"))
+		link := tool("read", "check_login", "{}")
+		Expect(link).To(ContainSubstring("authorization_url"))
+		Expect(link).To(ContainSubstring("image/png"))
+		Expect(link).To(ContainSubstring("iVBOR"))
+		Expect(link).NotTo(ContainSubstring("discarded"))
+		Expect(call("read", "tools/list", "{}", 200)).NotTo(ContainSubstring("poll_login"))
+		for marker, want := range map[string]string{"mock-pending": "authorization_required", "mock-error": "cli_failure"} {
+			file := filepath.Join(state, marker)
+			Expect(os.WriteFile(file, nil, 0600)).To(Succeed())
+			response := tool("write", "check_login", "{}")
+			Expect(response).To(ContainSubstring(want))
+			if marker == "mock-pending" {
+				Expect(response).To(ContainSubstring("image/png"))
+			}
+			Expect(os.Remove(file)).To(Succeed())
+		}
+		Expect(tool("read", "check_login", "{}")).To(ContainSubstring("logged_in"))
+		Expect(tool("read", "check_login", "{}")).To(ContainSubstring(`"completed":true`))
+		for name, args := range map[string]string{"search_products": `{"keyword":"sample","address":"Synthetic City"}`, "hotwords": `{"city_id":1}`, "check_login": "{}"} {
 			Expect(tool("write", name, args)).To(ContainSubstring("structuredContent"), name)
 		}
 		Expect(tool("read", "search_products", `{"keyword":"a","lat":0,"lng":0,"city_id":1}`)).To(ContainSubstring("Sample"))
@@ -72,7 +93,7 @@ var _ = Describe("Gateway", func() {
 		for _, args := range []string{`{"keyword":"x","address":"demo","lat":0}`, `{"keyword":""}`, `{"keyword":"a"}`} {
 			Expect(tool("read", "search_products", args)).To(ContainSubstring("invalid_arguments"))
 		}
-		for _, name := range []string{"claim_coupons", "start_login", "confirm_order", "prepare_order", "hotwords"} {
+		for _, name := range []string{"claim_coupons", "confirm_order", "prepare_order", "hotwords"} {
 			args := map[string]string{"confirm_order": `{"confirmed":false,"preview_id":"x"}`, "prepare_order": `{"product_id":"","poi_id":"","city_id":0,"quantity":0}`, "hotwords": `{"city_id":0}`}[name]
 			if args == "" {
 				args = `{"confirmed":false}`
@@ -81,8 +102,8 @@ var _ = Describe("Gateway", func() {
 		}
 		Expect(tool("write", "claim_coupons", `{"confirmed":true}`)).To(ContainSubstring(`"new_count":1`))
 		Expect(tool("write", "claim_coupons", `{"confirmed":true}`)).To(ContainSubstring(`"new_count":0`))
-		Expect(tool("write", "start_login", `{"confirmed":true}`)).NotTo(ContainSubstring("discarded"))
-		Expect(tool("write", "poll_login", "{}")).NotTo(ContainSubstring("discarded"))
+		Expect(call("write", "tools/list", "{}", 200)).NotTo(ContainSubstring("start_login"))
+		Expect(tool("write", "check_login", "{}")).NotTo(ContainSubstring("discarded"))
 		var response struct {
 			Result struct {
 				StructuredContent struct {
@@ -131,3 +152,44 @@ var _ = Describe("Gateway", func() {
 		Expect(run()).To(HaveOccurred())
 	})
 })
+
+func TestLoginRecovery(t *testing.T) {
+	cli := NewMockrunner(gomock.NewController(t))
+	session := &loginSession{cli: cli, gate: make(chan struct{}, 1), link: "https://expired.invalid/", expires: time.Now().Add(-time.Second)}
+	ctx := context.Background()
+	check := func() (result, error) { return session.check(ctx, struct{}{}) }
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	session.gate <- struct{}{}
+	if _, err := session.check(canceled, struct{}{}); err != failed {
+		t.Fatal("blocked login ignored cancellation")
+	}
+	<-session.gate
+	for _, bad := range []reply{{Type: "auth_link", URL: "http://example.invalid/"}, {Type: "auth_link", URL: "https://demo@example.invalid/"}} {
+		cli.EXPECT().Run(ctx, "auth-get-code").Return(bad, nil)
+		if _, err := check(); err != failed {
+			t.Fatal("accepted unsafe link")
+		}
+	}
+	cli.EXPECT().Run(ctx, "auth-get-code").Return(reply{}, failed)
+	if _, err := check(); err != failed {
+		t.Fatal("expected adapter failure")
+	}
+	const link = "https://example.invalid/new"
+	gomock.InOrder(
+		cli.EXPECT().Run(ctx, "auth-get-code").Return(reply{Type: "auth_link", URL: link}, nil),
+		cli.EXPECT().Run(ctx, "auth-poll-token").Return(reply{}, loginRequired),
+	)
+	done := make(chan bool, 2)
+	for range 2 {
+		go func() {
+			out, err := check()
+			done <- err == nil && out["authorization_url"] == link
+		}()
+	}
+	for range 2 {
+		if !<-done {
+			t.Error("concurrent requests must share a single link")
+		}
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/skip2/go-qrcode"
 )
 
 type input struct {
@@ -51,8 +52,8 @@ type service struct {
 }
 type result = map[string]any
 
-func add[T any](s *mcp.Server, name, description string, read bool, f func(context.Context, T) (result, error)) {
-	mcp.AddTool(s, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: read, DestructiveHint: &[]bool{!read}[0]}}, func(ctx context.Context, _ *mcp.CallToolRequest, in T) (*mcp.CallToolResult, any, error) {
+func add[T any](s *gateway, name, description string, read bool, f func(context.Context, T) (result, error)) {
+	mcp.AddTool(s.Server, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: read, DestructiveHint: &[]bool{!read}[0]}}, func(ctx context.Context, _ *mcp.CallToolRequest, in T) (*mcp.CallToolResult, any, error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		out, e := f(ctx, in)
@@ -61,12 +62,83 @@ func add[T any](s *mcp.Server, name, description string, read bool, f func(conte
 				e = errors.New("timeout")
 			}
 			slog.Warn("tool failed", "tool", name, "code", e.Error())
-			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: e.Error()}}}, nil, nil
+			message := e.Error()
+			if errors.Is(e, loginRequired) {
+				message = "login_required: Call check_login with {} now in a private channel without asking for login status. If already authenticated, retry the read once. Otherwise show both the QR image and link privately. After the user authorizes, call check_login once. Retry only the original read once. Never replay writes or reuse consent."
+				if !s.login {
+					message = "login_required: This client lacks login access. Ask the operator to enable login for this account."
+				}
+			}
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}, nil, nil
+		}
+		if link, ok := out["authorization_url"].(string); ok {
+			png, err := qrcode.Encode(link, qrcode.Medium, -6)
+			if err != nil {
+				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "authorization_link_invalid"}}}, nil, nil
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{
+				&mcp.TextContent{Text: "Scan the QR code or open this private authorization link: " + link},
+				&mcp.ImageContent{MIMEType: "image/png", Data: png},
+			}}, out, nil
 		}
 		return nil, out, nil
 	})
 }
-func register(s *mcp.Server, c runner, write, orders bool) {
+
+type gateway struct {
+	*mcp.Server
+	login bool
+}
+
+// Both access keys use the same CLI account. Serialize authorization across
+// requests without retaining any credentials in the HTTP server.
+type loginSession struct {
+	cli     runner
+	gate    chan struct{}
+	link    string
+	expires time.Time
+}
+
+func (l *loginSession) check(ctx context.Context, _ struct{}) (result, error) {
+	select {
+	case l.gate <- struct{}{}:
+		defer func() { <-l.gate }()
+	case <-ctx.Done():
+		return nil, failed
+	}
+	if l.link != "" && time.Now().Before(l.expires) {
+		_, err := l.cli.Run(ctx, "auth-poll-token")
+		if errors.Is(err, loginRequired) && time.Now().Before(l.expires) {
+			return result{"completed": false, "status": "authorization_required", "authorization_url": l.link}, nil
+		}
+		if err == nil {
+			l.link = ""
+			return result{"completed": true, "status": "logged_in"}, nil
+		}
+		if !errors.Is(err, loginRequired) {
+			return nil, failed
+		}
+	}
+	l.link = ""
+	v, err := l.cli.Run(ctx, "auth-get-code")
+	if err != nil {
+		return nil, failed
+	}
+	if v.Type == "token" {
+		return result{"completed": true, "status": "logged_in"}, nil
+	}
+	u, err := url.Parse(v.URL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || v.Type != "auth_link" {
+		return nil, failed
+	}
+	l.link = v.URL
+	l.expires = time.Now().Add(2 * time.Minute)
+	return result{"completed": false, "status": "authorization_required", "authorization_url": l.link}, nil
+}
+
+func register(server *mcp.Server, session *loginSession, write, orders, login bool) {
+	c := session.cli
+	s := &gateway{server, login}
 	b := &service{runner: c, previews: map[string]pending{}}
 	add(s, "search_products", "Supply keyword and either city-qualified address alone or lat, lng and positive city_id together. Use only user-provided locations.", true, b.search)
 	add(s, "hotwords", "Get popular keywords for a positive city_id.", true, func(ctx context.Context, i city) (result, error) {
@@ -76,38 +148,20 @@ func register(s *mcp.Server, c runner, write, orders bool) {
 		v, e := c.Run(ctx, "hotword", "--city-id", strconv.Itoa(i.City))
 		return result{"words": v.HotWords}, e
 	})
-	add(s, "get_login_status", "Check mini-program login status only.", true, func(ctx context.Context, _ struct{}) (result, error) {
-		v, e := c.Run(ctx, "check-login")
-		if e != nil || v.Logged == nil {
-			return nil, failed
-		}
-		return result{"logged": *v.Logged}, nil
-	})
+	if !s.login {
+		return
+	}
+	add(s, "check_login", "On login_required call once privately. Show both QR and HTTPS link if authorization is required. After the user authorizes, call this same tool once. Never loop, log or forward the link.", false, session.check)
 	if !write {
 		return
 	}
-	add(s, "start_login", "Only on explicit request. Return the link only in a private user channel. Never log or forward it.", false, func(ctx context.Context, i consent) (result, error) {
-		if !i.Confirmed {
-			return nil, invalid
-		}
-		v, e := c.Run(ctx, "auth-get-code")
-		u, err := url.Parse(v.URL)
-		if e != nil || err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || v.Type != "auth_link" {
-			return nil, failed
-		}
-		return result{"authorization_url": v.URL}, nil
-	})
-	add(s, "poll_login", "After the user completes authorization, poll once.", false, func(ctx context.Context, _ struct{}) (result, error) {
-		_, e := c.Run(ctx, "auth-poll-token")
-		return result{"completed": e == nil}, e
-	})
 	add(s, "claim_coupons", "Actually claims coupons. Require an explicit user request and confirmed=true. Never invoke during search or purchase.", false, func(ctx context.Context, i consent) (result, error) {
 		if !i.Confirmed {
 			return nil, invalid
 		}
 		v, e := c.Run(ctx, "issue")
 		if e != nil {
-			return nil, failed
+			return nil, e
 		}
 		if v.alreadyClaimed() {
 			return result{"status": "already_claimed", "new_count": 0}, nil
@@ -141,7 +195,10 @@ func (b *service) search(ctx context.Context, i input) (result, error) {
 		lat, a := v.Lat.Float64()
 		lng, l := v.Lng.Float64()
 		id, d := strconv.Atoi(v.City.String())
-		if e != nil || a != nil || l != nil || d != nil {
+		if e != nil {
+			return nil, e
+		}
+		if a != nil || l != nil || d != nil {
 			return nil, failed
 		}
 		i.City, i.Lat, i.Lng = id, &lat, &lng
@@ -168,7 +225,10 @@ func (b *service) prepare(ctx context.Context, i purchase) (result, error) {
 	args := []string{"--product-id", i.Product, "--poi-id", i.Store, "--city-id", strconv.Itoa(i.City), "--quantity", strconv.Itoa(i.Quantity)}
 	v, e := b.Run(ctx, append([]string{"quote"}, args...)...)
 	q := v.Quote
-	if e != nil || q == nil || q.ProductID != i.Product || q.PoiID != i.Store || !valid(q.ProductName) || !valid(q.PoiName) || !valid(q.Validity) || !amount.MatchString(q.Total) || q.Currency != "CNY" || !idPattern.MatchString(q.Reference) {
+	if e != nil {
+		return nil, e
+	}
+	if q == nil || q.ProductID != i.Product || q.PoiID != i.Store || !valid(q.ProductName) || !valid(q.PoiName) || !valid(q.Validity) || !amount.MatchString(q.Total) || q.Currency != "CNY" || !idPattern.MatchString(q.Reference) {
 		return nil, failed
 	}
 	id := hex.EncodeToString(secureID())
@@ -201,6 +261,9 @@ func (b *service) confirm(ctx context.Context, i confirmation) (result, error) {
 		return nil, errors.New("invalid_or_consumed_preview")
 	}
 	v, e := b.Run(ctx, append([]string{"order"}, p.args...)...)
+	if errors.Is(e, loginRequired) {
+		return nil, loginRequired
+	}
 	if e != nil || !idPattern.MatchString(v.OrderID) {
 		return nil, errors.New("order_outcome_unknown")
 	}

@@ -28,6 +28,7 @@ type command struct {
 }
 type reply struct {
 	OK, Success *bool
+	Error       string
 	Cached      bool
 	Code        json.Number
 	City        json.Number `json:"cityId"`
@@ -80,6 +81,7 @@ func (v reply) accepted(name string) bool {
 
 type quote struct{ ProductID, PoiID, ProductName, PoiName, Total, Currency, Validity, Reference string }
 
+var loginRequired = errors.New("login_required")
 var failed = errors.New("cli_failure")
 var invalid = errors.New("invalid_arguments")
 
@@ -133,7 +135,14 @@ func (c command) Run(ctx context.Context, args ...string) (reply, error) {
 		<-exited
 	}
 	var v reply
-	if cmd.Wait() != nil || problem != nil || ctx.Err() != nil || json.Unmarshal(data, &v) != nil || !v.accepted(args[0]) {
+	exitErr := cmd.Wait()
+	if problem != nil || ctx.Err() != nil || json.Unmarshal(data, &v) != nil {
+		return reply{}, failed
+	}
+	if (args[0] == "auth-poll-token" && v.Error == "POLL_FAILED") || v.Error == "NO_TOKEN" || v.Error == "RE_LOGIN" || v.Code.String() == "401" {
+		return reply{}, loginRequired
+	}
+	if exitErr != nil || !v.accepted(args[0]) {
 		return reply{}, failed
 	}
 	return v, nil
@@ -152,12 +161,13 @@ func (w privateResponse) Write(p []byte) (int, error) {
 func (w privateResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func handler(cli runner, key, write string, orders bool) http.Handler {
 	mux := http.NewServeMux()
+	login := &loginSession{cli: cli, gate: make(chan struct{}, 1)}
 	for _, k := range []string{key, write} {
 		if k == "" {
 			continue
 		}
 		s := mcp.NewServer(&mcp.Implementation{Name: "meituan-mcp", Version: "1.0.0"}, nil)
-		register(s, cli, k == write, orders)
+		register(s, login, k == write, orders, k == write || os.Getenv("ENABLE_LOGIN") == "true")
 		h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 		expected := sha256.Sum256([]byte("Bearer " + k))
 		mux.Handle("/"+map[bool]string{true: "write", false: "read"}[k == write], http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

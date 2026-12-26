@@ -48,15 +48,15 @@ API_KEY requires at least 32 characters. Use an independent, equally strong WRIT
 | --- | --- |
 | search_products | Supply keyword with either a city-qualified address or lat, lng and positive city_id. location-by-address --address supplies cityId, lat and lng. search --keyword … --lat … --lng … --city-id … returns productList. Use only user-provided locations. |
 | hotwords | hotword --city-id returns hotWords. |
-| get_login_status | check-login returns logged for the mini-program. |
 
 Search preserves productId, poiId, productName, poiName, distanceText, imageUrl and available salePrice. Prices are group-buy listing prices in CNY yuan per offer. Missing prices are omitted. Zero is preserved. Checkout totals require an independent binding quote.
 
 | Write tool | Action |
 | --- | --- |
-| start_login | Require confirmed=true on explicit request. auth-get-code requires ok=true and type auth_link. Show the HTTPS link only to the requesting user in a private channel. A cached session produces no link. |
-| poll_login | After user authorization call auth-poll-token once. Only completion is returned on ok=true. |
+| check_login | Call with {} on login_required. A cached session returns logged_in. Otherwise present both the QR image and HTTPS link privately. After authorization call this same tool once to complete sign-in. |
 | claim_coupons | Actually invokes issue. Require explicit user request and confirmed=true. success=true with coupon_count reports new_count. cached=true or code 1014 reports already_claimed with zero new coupons. No verified read-only listing exists. |
+
+For a private single-user client set ENABLE_LOGIN=true to grant the read key login recovery without coupon or order privileges. The write key includes recovery. Invoke the requested business tool directly. On NO_TOKEN, RE_LOGIN or code 401 the gateway instructs the model to call check_login. A cached session returns completed=true. Otherwise show both the locally generated PNG QR code (MCP image content) and HTTPS link privately, wait for authorization and call check_login. Retry a read once after success. Never automatically repeat writes. The server serializes login requests for this account and reuses the pending link for up to two minutes in memory. The next check after expiry or restart asks the adapter for a cached session or fresh link. The adapter owns session persistence under CLI_STATE.
 
 ### Optional orders
 
