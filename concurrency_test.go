@@ -18,19 +18,22 @@ func TestConcurrentPrefix(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	start := make(chan struct{})
-	done := make(chan bool, 24)
+	done := make(chan error, 24)
 	for i := range cap(done) {
 		go func() {
 			<-start
 			id := strconv.Itoa(i + 1)
 			v, err := c.Run(ctx, "hotword", "--city-id", id)
-			done <- err == nil && len(v.HotWords) == 1 && v.HotWords[0] == id
+			if err == nil && (len(v.HotWords) != 1 || v.HotWords[0] != id) {
+				err = errors.New("crossed command arguments")
+			}
+			done <- err
 		}()
 	}
 	close(start)
 	for range cap(done) {
-		if !<-done {
-			t.Error("crossed command arguments")
+		if err := <-done; err != nil {
+			t.Error(err)
 		}
 	}
 }
