@@ -57,22 +57,20 @@ type service struct {
 }
 type result = map[string]any
 
-func add[T any](s *gateway, name, description string, read bool, f func(context.Context, T) (result, error)) {
-	mcp.AddTool(s.Server, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: read, DestructiveHint: &[]bool{!read}[0]}}, func(ctx context.Context, _ *mcp.CallToolRequest, in T) (*mcp.CallToolResult, any, error) {
+func add[T any](s *mcp.Server, name, description string, read bool, f func(context.Context, T) (result, error)) {
+	mcp.AddTool(s, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: read, DestructiveHint: &[]bool{!read}[0]}}, func(ctx context.Context, _ *mcp.CallToolRequest, in T) (*mcp.CallToolResult, any, error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		out, e := f(ctx, in)
 		if e != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil && name != "confirm_order" {
 				e = errors.New("timeout")
 			}
 			slog.Warn("tool failed", "tool", name, "code", e.Error())
 			message := e.Error()
 			if errors.Is(e, loginRequired) {
 				message = "login_required: Call check_login with {} now in a private channel without asking for login status. If already authenticated, retry the read once. Otherwise show both the QR image and link privately. After the user authorizes, call check_login once. Retry only the original read once. Never replay writes or reuse consent."
-				if !s.login {
-					message = "login_required: This client lacks login access. Use the authorized write client for this account."
-				}
+
 			}
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}, nil, nil
 		}
@@ -90,13 +88,6 @@ func add[T any](s *gateway, name, description string, read bool, f func(context.
 	})
 }
 
-type gateway struct {
-	*mcp.Server
-	login bool
-}
-
-// One CLI account is shared by both keys. Serialize authorization across
-// requests without retaining any credentials in the HTTP server.
 type loginSession struct {
 	cli     runner
 	gate    chan struct{}
@@ -141,9 +132,9 @@ func (l *loginSession) check(ctx context.Context, _ struct{}) (result, error) {
 	return result{"completed": false, "status": "authorization_required", "authorization_url": l.link}, nil
 }
 
-func register(server *mcp.Server, session *loginSession, write, orders, login bool) {
+func register(s *mcp.Server, session *loginSession) {
 	c := session.cli
-	s := &gateway{server, login}
+
 	b := &service{runner: c, previews: map[string]pending{}}
 	add(s, "search_products", "Supply keyword and either city-qualified address alone or lat, lng and positive city_id together. Use only user-provided locations. For page > 1 reuse both query_id and request_id from the previous result and keep the same filters. Defaults: page 1, page_size 10, max_distance_km 8.", true, b.search)
 	add(s, "hotwords", "Get popular keywords for a positive city_id.", true, func(ctx context.Context, i city) (result, error) {
@@ -153,13 +144,7 @@ func register(server *mcp.Server, session *loginSession, write, orders, login bo
 		v, e := c.Run(ctx, "hotword", "--city-id", strconv.Itoa(i.City))
 		return result{"words": v.HotWords}, e
 	})
-	if !s.login {
-		return
-	}
 	add(s, "check_login", "On login_required call once privately. Show both QR and HTTPS link if authorization is required. After the user authorizes, call this same tool once. Never loop, log or forward the link.", false, session.check)
-	if !write {
-		return
-	}
 	add(s, "claim_coupons", "Actually claims coupons. Require an explicit user request and confirmed=true. Never invoke during search or purchase.", false, func(ctx context.Context, i consent) (result, error) {
 		if !i.Confirmed {
 			return nil, invalid
@@ -180,10 +165,9 @@ func register(server *mcp.Server, session *loginSession, write, orders, login bo
 		}
 		return result{"status": status, "new_count": *v.CouponCount}, nil
 	})
-	if orders {
-		add(s, "prepare_order", "Fetch a binding quote. Show all returned details including preview_id and expiry before requesting explicit confirmation.", true, b.prepare)
-		add(s, "confirm_order", "Submit once only after explicit user confirmation of this exact preview_id. Never pay or retry.", false, b.confirm)
-	}
+
+	add(s, "prepare_order", "Fetch a binding quote or stop on orders_unsupported. Show all returned details including preview_id and expiry before requesting explicit confirmation.", true, b.prepare)
+	add(s, "confirm_order", "Submit once only after explicit user confirmation of this exact preview_id. Never pay or retry.", false, b.confirm)
 }
 func valid(s string) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= 256 && !strings.HasPrefix(s, "-") && strings.IndexFunc(s, unicode.IsControl) < 0
@@ -283,7 +267,10 @@ func (b *service) prepare(ctx context.Context, i purchase) (result, error) {
 	if e != nil {
 		return nil, e
 	}
-	if q == nil || q.ProductID != i.Product || q.PoiID != i.Store || !valid(q.ProductName) || !valid(q.PoiName) || !valid(q.Validity) || !amount.MatchString(q.Total) || q.Currency != "CNY" || !idPattern.MatchString(q.Reference) {
+	if q == nil || q.Binding != "atomic_v1" || q.Quantity != i.Quantity || q.CityID != i.City || !idPattern.MatchString(q.Reference) {
+		return nil, unsupported
+	}
+	if q.ProductID != i.Product || q.PoiID != i.Store || !valid(q.ProductName) || !valid(q.PoiName) || !valid(q.Validity) || !amount.MatchString(q.Total) || q.Currency != "CNY" {
 		return nil, failed
 	}
 	id := hex.EncodeToString(secureID())
@@ -316,11 +303,9 @@ func (b *service) confirm(ctx context.Context, i confirmation) (result, error) {
 		return nil, errors.New("invalid_or_consumed_preview")
 	}
 	v, e := b.Run(ctx, append([]string{"order"}, p.args...)...)
-	if errors.Is(e, loginRequired) {
-		return nil, loginRequired
-	}
+
 	if e != nil || !idPattern.MatchString(v.OrderID) {
-		return nil, errors.New("order_outcome_unknown")
+		return nil, errors.New("order_outcome_unknown: never retry, verify manually")
 	}
 	return result{"order_id": v.OrderID}, nil
 }

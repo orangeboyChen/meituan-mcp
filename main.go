@@ -84,14 +84,20 @@ func (v reply) accepted(name string) bool {
 	}
 }
 
-type quote struct{ ProductID, PoiID, ProductName, PoiName, Total, Currency, Validity, Reference string }
+type quote struct {
+	Binding                                                                      string
+	Quantity                                                                     int
+	CityID                                                                       int
+	ProductID, PoiID, ProductName, PoiName, Total, Currency, Validity, Reference string
+}
 
 var authorizationPending = errors.New("authorization_pending")
 var loginRequired = errors.New("login_required")
+var unsupported = errors.New("orders_unsupported")
 var failed = errors.New("cli_failure")
 var invalid = errors.New("invalid_arguments")
 
-// One gateway owns one state directory. Both keys share this queue because
+// One gateway owns one state directory. All commands share this queue because
 // even a search can invalidate a cached session. Waiting uses the tool budget.
 type stateRunner struct {
 	runner
@@ -162,6 +168,9 @@ func (c command) Run(ctx context.Context, args ...string) (reply, error) {
 	if problem != nil || ctx.Err() != nil || json.Unmarshal(data, &v) != nil {
 		return reply{}, failed
 	}
+	if args[0] == "quote" && (v.Error == "UNKNOWN_COMMAND" || v.Error == "UNSUPPORTED") {
+		return reply{}, unsupported
+	}
 	if args[0] == "auth-poll-token" && v.Error == "POLL_FAILED" {
 		return reply{}, authorizationPending
 	}
@@ -185,27 +194,12 @@ func (w privateResponse) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 func (w privateResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-func handler(cli runner, key, write string, orders bool) http.Handler {
-	mux := http.NewServeMux()
+func handler(cli runner, key string) http.Handler {
 	login := &loginSession{cli: &stateRunner{runner: cli, gate: make(chan struct{}, 1)}, gate: make(chan struct{}, 1)}
-	for _, k := range []string{key, write} {
-		if k == "" {
-			continue
-		}
-		s := mcp.NewServer(&mcp.Implementation{Name: "meituan-mcp", Version: "1.0.0"}, nil)
-		register(s, login, k == write, orders, k == write)
-		h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
-		expected := sha256.Sum256([]byte("Bearer " + k))
-		mux.Handle("/"+map[bool]string{true: "write", false: "read"}[k == write], http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			actual := sha256.Sum256([]byte(r.Header.Get("Authorization")))
-			if subtle.ConstantTimeCompare(expected[:], actual[:]) != 1 {
-				w.Header().Set("WWW-Authenticate", "Bearer")
-				w.WriteHeader(401)
-				return
-			}
-			h.ServeHTTP(privateResponse{w}, r)
-		}))
-	}
+	s := mcp.NewServer(&mcp.Implementation{Name: "meituan-mcp", Version: "1.0.0"}, nil)
+	register(s, login)
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	expected := sha256.Sum256([]byte("Bearer " + key))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/mcp" || r.Header.Get("Origin") != "" {
 			w.WriteHeader(403)
@@ -217,23 +211,25 @@ func handler(cli runner, key, write string, orders bool) http.Handler {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		r.Body = http.MaxBytesReader(w, r.Body, 65536)
-		r.URL.Path = "/read"
-		if write != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+write)) == 1 {
-			r.URL.Path = "/write"
+		actual := sha256.Sum256([]byte(r.Header.Get("Authorization")))
+		if subtle.ConstantTimeCompare(expected[:], actual[:]) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
 		}
-		mux.ServeHTTP(w, r)
+		h.ServeHTTP(privateResponse{w}, r)
 	})
 }
 func run() error {
-	key, w, p, d := os.Getenv("API_KEY"), os.Getenv("WRITE_API_KEY"), os.Getenv("CLI_COMMAND"), os.Getenv("CLI_STATE")
+	key, p, d := os.Getenv("API_KEY"), os.Getenv("CLI_COMMAND"), os.Getenv("CLI_STATE")
 	var a []string
-	if len(key) < 32 || w == key || w != "" && len(w) < 32 || !filepath.IsAbs(p) || !filepath.IsAbs(d) || os.MkdirAll(d, 0700) != nil {
+	if len(key) < 32 || !filepath.IsAbs(p) || !filepath.IsAbs(d) || os.MkdirAll(d, 0700) != nil {
 		return invalid
 	}
 	if raw := os.Getenv("CLI_ARGS"); raw != "" && json.Unmarshal([]byte(raw), &a) != nil {
 		return invalid
 	}
-	return (&http.Server{Addr: ":8080", Handler: handler(command{p, d, a}, key, w, os.Getenv("ENABLE_ORDERS") == "true"), ReadTimeout: 10 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second}).ListenAndServe()
+	return (&http.Server{Addr: ":8080", Handler: handler(command{p, d, a}, key), ReadTimeout: 10 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second}).ListenAndServe()
 }
 func main() {
 	if run() != nil {

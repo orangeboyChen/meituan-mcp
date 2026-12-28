@@ -18,7 +18,11 @@ case "$1" in
  touch "$HOME/mock-session"; echo '{"ok":true,"ignored":"discarded"}' ;;
  issue) if [ -f "$HOME/mock-issued" ]; then echo '{"success":false,"code":1014,"cached":true,"coupon_count":1}'; exit 0; fi; touch "$HOME/mock-issued"
  echo '{"success":true,"coupon_count":1}' ;;
- quote) echo '{"ok":true,"quote":{"productId":"A","poiId":"B","productName":"Sample","poiName":"Demo","total":"2.00","currency":"CNY","validity":"one day","reference":"R"}}' ;;
- order) echo '{"ok":true,"orderId":"X"}' ;;
+ quote)
+ if [ -f "$HOME/mock-unsupported" ]; then echo '{"ok":false,"error":"UNKNOWN_COMMAND"}'; exit 1; fi
+ echo '{"ok":true,"quote":{"binding":"atomic_v1","cityId":1,"quantity":'"${9}"',"productId":"A","poiId":"B","productName":"Sample","poiName":"Demo","total":"2.00","currency":"CNY","validity":"one day","reference":"R"}}' ;;
+ order)
+ [ "$2" = "--product-id" ] && [ "$3" = "A" ] && [ "$5" = "B" ] && [ "$7" = 1 ] && [ "$9" = 2 ] && [ "${11}" = R ] && [ "${13}" = 2.00 ] && [ "${15}" != "" ] || exit 1
+ echo '{"ok":true,"orderId":"X"}' ;;
  *) exit 2 ;;
 esac
