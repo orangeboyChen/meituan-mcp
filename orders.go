@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -28,10 +27,6 @@ type display struct {
 }
 
 func newID() string { var b [24]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
-func secureLink(raw string) bool {
-	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
-}
 
 var consumed = errors.New("invalid_or_consumed_preview")
 var uncertain = errors.New("order_outcome_unknown: do not retry; verify in the order list")

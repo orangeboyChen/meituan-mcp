@@ -35,23 +35,30 @@ func TestImmediateLogin(t *testing.T) {
 			t.Fatal(err)
 		}
 		return res
-
 	}
 	fixture := filepath.Join(control, "auth-get-code")
-	if os.WriteFile(fixture, []byte(`{"ok":true,"type":"auth_link"}`), 0600) != nil {
-		t.Fatal("fixture setup")
-	}
-	rejected := login()
-	var previous struct {
-		Result struct {
-			Output struct{ Status string } `json:"structuredContent"`
-			Meta   json.RawMessage         `json:"_meta"`
+	for _, input := range []string{
+		`{"ok":true,"type":"auth_link"}`,
+		`{"ok":true,"type":"auth_link","url":"https://demo.invalid/private-demo"}`,
+		`{"ok":true,"type":"auth_link","url":"http://demo.invalid/private-demo"}`,
+		`{"ok":true,"type":"auth_link","url":"https://demo.invalid:8443/private-demo"}`,
+		`{"ok":true,"type":"auth_link","url":"https://demo.invalid/%zz"}`,
+	} {
+		if os.WriteFile(fixture, []byte(input), 0600) != nil {
+			t.Fatal("fixture setup")
 		}
-	}
-	err := json.NewDecoder(rejected.Body).Decode(&previous)
-	rejected.Body.Close()
-	if err != nil || previous.Result.Output.Status != "failed" || len(previous.Result.Meta) != 0 {
-		t.Fatal("missing URL should fail without private metadata")
+		rejected := login()
+		var previous struct {
+			Result struct {
+				Output struct{ Status string } `json:"structuredContent"`
+				Meta   json.RawMessage         `json:"_meta"`
+			}
+		}
+		err := json.NewDecoder(rejected.Body).Decode(&previous)
+		rejected.Body.Close()
+		if err != nil || previous.Result.Output.Status != "failed" || len(previous.Result.Meta) != 0 {
+			t.Fatal("rejected challenge should fail without private metadata")
+		}
 	}
 	if os.Remove(fixture) != nil {
 		t.Fatal("fixture cleanup")

@@ -166,3 +166,30 @@ func TestChallengeDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestChallengeRejectionReasons(t *testing.T) {
+	for _, tc := range []struct{ raw, reason string }{
+		{"http://example.invalid/private-demo", "scheme"},
+		{"demo://example.invalid/private-demo", "scheme"},
+		{"https:///private-demo", "parse"},
+		{"https://example.invalid/%zz?private-demo", "parse"},
+		{"https://example.invalid/\\private-demo", "parse"},
+		{"https://private-demo@example.invalid", "userinfo"},
+		{"https://example.invalid:8443/private-demo", "port"},
+		{"https://private-demo.invalid/?demo=1", "host"},
+	} {
+		var buf bytes.Buffer
+		ctx := context.WithValue(context.Background(), requestLogKey{}, slog.New(slog.NewJSONHandler(&buf, nil)))
+		if challengeOutcome(ctx, reply{Type: "auth_link", URL: tc.raw}, nil) != "invalid_link" {
+			t.Fatal("unexpected login outcome", tc.reason)
+		}
+		var event map[string]any
+		if json.Unmarshal(buf.Bytes(), &event) != nil || event["reason"] != tc.reason || event["has_link"] != true ||
+			event["type"] != "auth_link" || event["code"] != "invalid_link" || strings.Contains(buf.String(), "private-demo") || strings.Contains(buf.String(), "example.invalid") {
+			t.Fatal("unsafe or incorrect challenge reason", tc.reason)
+		}
+		if _, _, err := cardResult("login", result{"authorization_url": tc.raw}); err != failed {
+			t.Fatal("session and card policies differ", tc.reason)
+		}
+	}
+}
