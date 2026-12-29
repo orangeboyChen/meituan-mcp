@@ -94,6 +94,17 @@ func (d *database) replace(ctx context.Context, old string, a Account) error {
 	return nil
 }
 
+// A stale probe or a runner that already revoked this generation is a no-op.
+func (d *database) expireAuthenticated(ctx context.Context, generation string) error {
+	next := Account{Generation: newID(), Phase: "expired"}
+	if d.WithContext(ctx).Model(&Account{}).
+		Where(&Account{ID: 1, Generation: generation, Phase: "authenticated"}).
+		Select("Generation", "Phase", "Sealed", "Deadline").Updates(&next).Error != nil {
+		return storage
+	}
+	return nil
+}
+
 type vault struct {
 	*database
 	cmd   command
@@ -204,7 +215,7 @@ func (v *vault) Run(ctx context.Context, args ...string) (reply, error) {
 			return nil
 		}
 		if errors.Is(problem, loginRequired) {
-			return (&database{tx, v.box}).replace(ctx, a.Generation, Account{Generation: newID(), Phase: "expired"})
+			return (&database{tx, v.box}).expireAuthenticated(ctx, a.Generation)
 		}
 		if problem != nil {
 			return nil
@@ -212,7 +223,7 @@ func (v *vault) Run(ctx context.Context, args ...string) (reply, error) {
 		sealed, e := v.capture(c, a.Generation)
 		if e != nil {
 			problem = credentials
-			return (&database{tx, v.box}).replace(ctx, a.Generation, Account{Generation: newID(), Phase: "expired"})
+			return (&database{tx, v.box}).expireAuthenticated(ctx, a.Generation)
 		}
 		return tx.Model(&a).Update("sealed", sealed).Error
 	})

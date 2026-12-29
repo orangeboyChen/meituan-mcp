@@ -89,19 +89,19 @@ func (l *loginSession) check(ctx context.Context, i loginInput) (result, error) 
 			return status(a.Phase), nil
 		}
 		if a.Phase == "authenticated" {
-			if _, err := l.cli.Run(context.WithValue(ctx, accountKey{}, a.Generation), "get-token"); err != nil {
+			bound := context.WithValue(ctx, accountKey{}, a.Generation)
+			// The mini-program logged flag is independent of account validity.
+			for _, probe := range []string{"get-token", "check-login"} {
+				_, err := l.cli.Run(bound, probe)
 				if errors.Is(err, loginRequired) {
+					if err := l.store.expireAuthenticated(ctx, a.Generation); err != nil {
+						return nil, err
+					}
 					return status("expired"), nil
 				}
-				return nil, err
-			}
-			// A successful online response proves the request was accepted. The
-			// mini-program's logged flag is separate from the account session.
-			if _, err := l.cli.Run(context.WithValue(ctx, accountKey{}, a.Generation), "check-login"); err != nil {
-				if errors.Is(err, loginRequired) {
-					return status("expired"), nil
+				if err != nil {
+					return nil, err
 				}
-				return nil, err
 			}
 			return status("authenticated"), nil
 		}

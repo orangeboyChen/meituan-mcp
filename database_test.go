@@ -244,12 +244,21 @@ func TestLoginTransitions(t *testing.T) {
 	<-l.done
 	check("", "authenticated")
 	for _, cmd := range []string{"get-token", "check-login"} {
+		before, _ := v.account(ctx)
 		set(cmd, `{"ok":false,"error":"NETWORK"}`)
 		if _, e := l.check(ctx, loginInput{}); e != failed {
 			t.Fatal("network failure reported as signed in")
 		}
+		current, err := v.account(ctx)
+		if err != nil || current.Generation != before.Generation || current.Phase != "authenticated" || len(current.Sealed) == 0 {
+			t.Fatal("transient error revoked credentials")
+		}
 		set(cmd, `{"ok":false,"error":"NO_TOKEN"}`)
 		check("", "expired")
+		expired, err := v.account(ctx)
+		if err != nil || expired.Generation == before.Generation || expired.Phase != "expired" || len(expired.Sealed) != 0 {
+			t.Fatal("expired credentials retained")
+		}
 		set(cmd, "")
 		check("retry", "awaiting")
 		<-l.done
@@ -486,10 +495,14 @@ func TestInterruptedAuthorization(t *testing.T) {
 	if res, err := l.check(ctx, loginInput{}); err != nil || res["status"] != "expired" {
 		t.Fatal("online rejection not surfaced")
 	}
-	if _, err := l.check(ctx, loginInput{"logout", true}); err != nil {
+	expired, err := v.account(ctx)
+	if err != nil || expired.Phase != "expired" || expired.Generation == id.Generation || len(expired.Sealed) != 0 {
+		t.Fatal("runner rejection did not revoke credentials")
+	}
+	if _, err := l.check(ctx, loginInput{"retry", true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.check(ctx, loginInput{}); err != nil {
+	if err := v.expireAuthenticated(ctx, id.Generation); err != nil {
 		t.Fatal(err)
 	}
 	l.cancel()
