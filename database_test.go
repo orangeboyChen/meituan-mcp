@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"go.uber.org/mock/gomock"
 	"os"
 	"path/filepath"
@@ -305,6 +306,7 @@ func TestOrderFailures(t *testing.T) {
 	}
 	i := input{City: 1, Lat: new(float64), Lng: new(float64)}
 	item := product{ProductID: "A", PoiID: "B", ProductName: "Sample", PoiName: "Demo"}
+	t.Setenv("UNPAID_HANDOFF", "")
 	for _, test := range []struct {
 		cmd, body string
 		want      error
@@ -339,6 +341,32 @@ func TestOrderFailures(t *testing.T) {
 			t.Fatal("reopened order")
 		}
 		os.Remove(file)
+	}
+	t.Setenv("UNPAID_HANDOFF", "true")
+	for cmd, body := range map[string]string{
+		"check-wx-ai-pay": `{"ok":true,"useWxAIPay":true}`,
+		"order":           `{"ok":true,"success":true,"orderId":"Z","useWxAIPay":true,"WeixinPay-Required":"synthetic-challenge"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, cmd), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listing := reply{RequestID: newID(), ProductList: []product{item}}
+	if err := b.bind(ctx, a, i, listing); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := b.prepare(ctx, purchase{listing.ProductList[0].Selection, 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := b.confirm(ctx, confirmation{preview["preview_id"].(string), true})
+	if err != nil || output["WeixinPay-Required"] != "synthetic-challenge" || output["status"] != "unpaid" {
+		t.Fatal("missing host handoff", err)
+	}
+	card, structured, err := cardResult("confirm_order", output)
+	visible, _ := json.Marshal(card.Content)
+	if err != nil || strings.Contains(string(visible), "synthetic-challenge") || structured.(result)["WeixinPay-Required"] != "synthetic-challenge" {
+		t.Fatal("invalid handoff visibility")
 	}
 	bad := Intent{ID: newID(), Generation: a.Generation, Item: []byte("broken"), Preview: newID(), State: "pending", Expires: time.Now().Add(time.Minute)}
 	if v.Create(&bad).Error != nil {

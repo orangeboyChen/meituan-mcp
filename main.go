@@ -48,6 +48,7 @@ type reply struct {
 	Cleared        bool   `json:"cli_cache_cleared"`
 	Device         string `json:"device_token"`
 	AIPay          *bool  `json:"useWxAIPay"`
+	PaymentCode    string `json:"WeixinPay-Required"`
 	PayShortLink   string `json:"payShortLink"`
 	PayQRCodeImage string `json:"payQrCodeImage"`
 	OrderID        string
