@@ -124,10 +124,10 @@ func cardResult(name string, out result) (*mcp.CallToolResult, any, error) {
 		text = "请核对商品、门店、数量和参考价，确认后才创建待付款订单。"
 	case "confirm_order":
 		text = "已创建待付款订单，请核对最终金额后自行付款。"
-		for _, key := range []string{"payment_url", "payment_qr_image"} {
-			if raw, ok := out[key].(string); ok && (!businessLink(raw) || key == "payment_qr_image" && !safePhoto(raw)) {
-				delete(out, key)
-			}
+		if out["status"] == "payment_unavailable" {
+			text = fmt.Sprintf("订单 %v 暂无可用付款入口，请到美团订单列表核实，勿重复下单。", out["order_id"])
+		} else if out["WeixinPay-Required"] != nil {
+			text = "订单待付款。请先在美团核对实付金额，付款需另行确认。"
 		}
 		if link, ok := out["payment_url"].(string); ok {
 			text += " " + link

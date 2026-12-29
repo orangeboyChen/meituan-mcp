@@ -735,14 +735,22 @@
         if (back) button(bar, "取消", back);
       }
       function checkout(d) {
-        reset("待付款订单");
+        const image = safe(d.payment_qr_image, true);
+        const link = safe(d.payment_url);
+        const unavailable = d.status === "payment_unavailable" ||
+          (!link && !image && !d["WeixinPay-Required"]);
+        reset(unavailable ? "暂无可用付款入口" : "待付款订单");
         area.className = "checkout";
+        if (unavailable && d.order_id) {
+          node(area, "h3", "订单号 " + d.order_id);
+          node(area, "p", "请到美团订单列表核实，勿重复下单。");
+          return;
+        }
         if (d.status !== "unpaid" || !d.order_id) {
           node(area, "p", "请在美团 App 的订单列表核实结果，不要重复提交。");
           return;
         }
         node(area, "h3", "订单号 " + d.order_id);
-        const image = safe(d.payment_qr_image, true);
         if (image) {
           picture(area, image, "支付二维码", "qr");
         }
@@ -751,8 +759,8 @@
           "打开付款页",
           d.payment_url,
         );
-        if (!safe(d.payment_url) && !image)
-          node(area, "p", "请在美团 App 的订单列表里付款。");
+        if (!link && !image)
+          node(area, "p", "请先在美团核对实付金额，微信付款需另行确认。");
       }
       function render(v) {
         const d = v.structuredContent || {};

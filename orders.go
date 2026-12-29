@@ -158,18 +158,26 @@ func (b *service) confirm(ctx context.Context, i confirmation) (result, error) {
 	if saved.Error != nil || saved.RowsAffected != 1 {
 		return nil, uncertain
 	}
+	return checkoutResult(v), nil
+}
+
+func checkoutResult(v reply) result {
 	out := result{"status": "unpaid", "order_id": v.OrderID, "notice": "Check amount and terms in the payment page. No payment was made. Do not retry."}
 	if strings.TrimSpace(v.PaymentCode) != "" && len(v.PaymentCode) <= 65536 {
 		out["WeixinPay-Required"] = v.PaymentCode
-		out["notice"] = "WeixinPay-Required is a private payment challenge, not a receipt. Never display it. Only after verifying the final amount and obtaining separate explicit payment approval, pass its exact value as paymentCode to the independent WeChat MCP tool weixinpay_pay once. Otherwise use manual checkout. Never retry a charge."
+		out["notice"] = "WeixinPay-Required is a private payment challenge, not a receipt. Never display it. The final total is unavailable here. Never use the reference price. Only after independently verifying the final amount and obtaining separate explicit payment approval, pass its exact value as paymentCode to the independent WeChat MCP tool weixinpay_pay once. If the amount cannot be verified, do not call the payment tool. Check the order in Meituan. Never retry a charge."
 	}
-	if secureLink(v.PayShortLink) {
+	if businessLink(v.PayShortLink) {
 		out["payment_url"] = v.PayShortLink
 	}
-	if secureLink(v.PayQRCodeImage) {
+	if safePhoto(v.PayQRCodeImage) {
 		out["payment_qr_image"] = v.PayQRCodeImage
 	}
-	return out, nil
+	if out["WeixinPay-Required"] == nil && out["payment_url"] == nil && out["payment_qr_image"] == nil {
+		out["status"] = "payment_unavailable"
+		out["notice"] = "Order submitted without a usable payment method. Check the order ID in Meituan. Never resubmit or initiate payment."
+	}
+	return out
 }
 
 // Keep request correlation local. The device ID identifies the session

@@ -203,6 +203,14 @@ const pilot = async () => {
     await waitForText("订单号 X");
     await clean();
     assert.equal(await frame.locator("button,img").count(), 0);
+    await waitForText("暂无可用付款入口");
+    await show("checkout", { order_id: "X", status: "payment_unavailable" });
+    await waitForText("勿重复下单");
+    await show("checkout", { order_id: "X", status: "unpaid", "WeixinPay-Required": "synthetic-only" });
+    await waitForText("微信付款需另行确认");
+    assert.equal(await frame.locator("button,img").count(), 0);
+    assert.equal(await frame.getByText("synthetic-only").count(), 0);
+    assert.equal((await actions()).length, 0);
     await show("preview", { ...preview, expires: "2001-01-01T00:00:00Z" });
     await waitForText("预览已过期");
     assert.equal(await frame.getByRole("button").first().isDisabled(), true);

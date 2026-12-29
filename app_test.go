@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"strings"
 	"testing"
 	"time"
@@ -25,9 +26,9 @@ func TestAppSafety(t *testing.T) {
 	if _, _, e := cardResult("login", result{"authorization_url": "javascript:demo"}); e != failed {
 		t.Fatal("unsafe authorization")
 	}
-	unsafe := result{"payment_url": "https://example.invalid", "payment_qr_image": "https://p0.meituan.net/x?private=1"}
+	unsafe := checkoutResult(reply{OrderID: "Demo", PayShortLink: "https://example.invalid", PayQRCodeImage: "https://p0.meituan.net/x?private=1"})
 	_, _, _ = cardResult("confirm_order", unsafe)
-	if len(unsafe) != 0 {
+	if unsafe["status"] != "payment_unavailable" || unsafe["payment_url"] != nil || unsafe["payment_qr_image"] != nil {
 		t.Fatal("untrusted checkout data")
 	}
 	detailed := result{"authorization_url": "https://demo.meituan.com/" + strings.Repeat("a", 3500)}
@@ -73,5 +74,21 @@ func TestStatusVisibility(t *testing.T) {
 	raw, _ := base64.StdEncoding.DecodeString(out.Meta["qr_png_base64"].(string))
 	if !strings.HasPrefix(string(raw), "\x89PNG") {
 		t.Fatal("invalid QR payload")
+	}
+}
+
+func TestCheckoutRoutes(t *testing.T) {
+	for _, input := range []reply{{}, {PaymentCode: "   "}, {PaymentCode: strings.Repeat("x", 65537)}, {PayShortLink: "http://demo.meituan.com"}} {
+		input.OrderID = "Demo"
+		out := checkoutResult(input)
+		card, _, err := cardResult("confirm_order", out)
+		if err != nil || out["status"] != "payment_unavailable" || out["order_id"] != "Demo" || !strings.Contains(card.Content[0].(*mcp.TextContent).Text, "勿重复下单") {
+			t.Fatal("missing payment route warning")
+		}
+	}
+	for _, input := range []reply{{PaymentCode: "synthetic"}, {PayShortLink: "https://demo.meituan.com/payment"}, {PayQRCodeImage: "https://p0.meituan.net/demo.png"}} {
+		if checkoutResult(input)["status"] != "unpaid" {
+			t.Fatal("valid checkout route rejected")
+		}
 	}
 }

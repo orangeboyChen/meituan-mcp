@@ -366,6 +366,25 @@ func TestOrderFailures(t *testing.T) {
 	if err != nil || strings.Contains(string(visible), "synthetic-challenge") || structured.(result)["WeixinPay-Required"] != "synthetic-challenge" {
 		t.Fatal("invalid handoff visibility")
 	}
+	if err := os.WriteFile(filepath.Join(dir, "order"), []byte(`{"ok":true,"success":true,"orderId":"NoRoute","useWxAIPay":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	listing = reply{RequestID: newID(), ProductList: []product{item}}
+	if err := b.bind(ctx, a, i, listing); err != nil {
+		t.Fatal(err)
+	}
+	preview, err = b.prepare(ctx, purchase{listing.ProductList[0].Selection, 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirm := confirmation{preview["preview_id"].(string), true}
+	output, err = b.confirm(ctx, confirm)
+	if err != nil || output["status"] != "payment_unavailable" || output["order_id"] != "NoRoute" {
+		t.Fatal("missing checkout warning", err)
+	}
+	if _, err := b.confirm(ctx, confirm); err != consumed {
+		t.Fatal("order without payment route was replayed")
+	}
 	bad := Intent{ID: newID(), Generation: a.Generation, Item: []byte("broken"), Preview: newID(), State: "pending", Expires: time.Now().Add(time.Minute)}
 	if v.Create(&bad).Error != nil {
 		t.Fatal(storage)
