@@ -139,6 +139,7 @@ func (b *service) confirm(ctx context.Context, i confirmation) (result, error) {
 		}
 		return nil, storage
 	}
+	requestLog(ctx).Info("order.reserved")
 	var d display
 	data, e := b.db.box.Open(nil, nil, item.Item, []byte(item.ID))
 	if e != nil || json.Unmarshal(data, &d) != nil {

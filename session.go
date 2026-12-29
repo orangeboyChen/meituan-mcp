@@ -24,6 +24,8 @@ type loginSession struct {
 	done       chan struct{}
 }
 
+var logoutUnverified = errors.New("local_session_revoked_logout_unverified")
+
 func status(phase string) result {
 	return result{"status": phase, "completed": phase == "authenticated"}
 }
@@ -66,6 +68,7 @@ func (l *loginSession) check(ctx context.Context, i loginInput) (result, error) 
 		if e = l.store.replace(ctx, a.Generation, empty); e != nil {
 			return nil, e
 		}
+		requestLog(ctx).Info("login.revoked", "action", i.Action)
 		if len(a.Sealed) > 0 {
 			c, err := l.store.home(a)
 			if err != nil {
@@ -74,10 +77,10 @@ func (l *loginSession) check(ctx context.Context, i loginInput) (result, error) 
 			defer os.RemoveAll(c.state)
 			v, err := c.Run(ctx, "logout")
 			if err != nil || !v.Cleared {
-				return nil, errors.New("local_session_revoked_logout_unverified")
+				return nil, logoutUnverified
 			}
 			if _, err = c.Run(ctx, "get-token"); !errors.Is(err, loginRequired) {
-				return nil, errors.New("local_session_revoked_logout_unverified")
+				return nil, logoutUnverified
 			}
 		}
 		if i.Action == "logout" {
@@ -157,7 +160,7 @@ func (l *loginSession) start(ctx context.Context, old Account) (result, error) {
 		return nil, e
 	}
 	if _, err := c.Run(ctx, "get-device-token"); err != nil {
-		return l.finish(a, "failed", nil), nil
+		return l.finish(ctx, a, "failed", nil), nil
 	}
 	v, e := c.Run(ctx, "auth-get-code")
 	if e == nil && v.Type == "token" {
@@ -166,10 +169,10 @@ func (l *loginSession) start(ctx context.Context, old Account) (result, error) {
 		return l.verify(bounded, c, a), nil
 	}
 	if e != nil || v.Type != "auth_link" || !businessLink(v.URL) {
-		return l.finish(a, "failed", nil), nil
+		return l.finish(ctx, a, "failed", nil), nil
 	}
 	l.link, l.generation = v.URL, a.Generation
-	poll, cancel := context.WithDeadline(context.Background(), a.Deadline)
+	poll, cancel := context.WithDeadline(detachedLog(ctx), a.Deadline)
 	l.cancel = cancel
 	done := make(chan struct{})
 	l.done = done
@@ -181,11 +184,11 @@ func (l *loginSession) start(ctx context.Context, old Account) (result, error) {
 		defer os.RemoveAll(child.state)
 		_, err := child.Run(poll, "auth-poll-token")
 		if poll.Err() != nil {
-			l.finish(a, "expired", nil)
+			l.finish(poll, a, "expired", nil)
 			return
 		}
 		if err != nil {
-			l.finish(a, "failed", nil)
+			l.finish(poll, a, "failed", nil)
 			return
 		}
 		l.verify(poll, child, a)
@@ -196,30 +199,33 @@ func (l *loginSession) verify(ctx context.Context, c command, a Account) result 
 	for _, op := range []string{"get-token", "check-login"} {
 		if _, e := c.Run(ctx, op); e != nil {
 			if errors.Is(e, loginRequired) || ctx.Err() != nil {
-				return l.finish(a, "expired", nil)
+				return l.finish(ctx, a, "expired", nil)
 			}
-			return l.finish(a, "failed", nil)
+			return l.finish(ctx, a, "failed", nil)
 		}
 	}
 	sealed, err := l.store.capture(c, a.Generation)
 	if err != nil {
-		return l.finish(a, "failed", nil)
+		return l.finish(ctx, a, "failed", nil)
 	}
 	if ctx.Err() != nil {
-		return l.finish(a, "expired", nil)
+		return l.finish(ctx, a, "expired", nil)
 	}
-	return l.finish(a, "authenticated", sealed)
+	return l.finish(ctx, a, "authenticated", sealed)
 }
-func (l *loginSession) finish(a Account, phase string, sealed []byte) result {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (l *loginSession) finish(ctx context.Context, a Account, phase string, sealed []byte) result {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(detachedLog(ctx), 5*time.Second)
 	defer cancel()
 	next := Account{Generation: newID(), Phase: phase, Sealed: sealed}
 	if phase == "authenticated" {
 		next.Generation = a.Generation
 	}
-	if l.store.replace(ctx, a.Generation, next) != nil {
+	if err := l.store.replace(ctx, a.Generation, next); err != nil {
+		logOperation(ctx, "login.finish", "persist", start, nil, err)
 		return status("failed")
 	}
+	logOperation(ctx, "login.finish", "persist", start, status(phase), nil)
 	return status(phase)
 }
 

@@ -35,7 +35,7 @@ func TestPublicFields(t *testing.T) {
 
 func TestPrivateResponse(t *testing.T) {
 	w := httptest.NewRecorder()
-	private := privateResponse{w}
+	private := privateResponse{ResponseWriter: w}
 	private.Header().Set("Cache-Control", "no-cache")
 	private.WriteHeader(200)
 	if private.Unwrap() != w || w.Result().Header.Get("Cache-Control") != "no-store" {

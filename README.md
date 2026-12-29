@@ -18,6 +18,20 @@ Call login once with {}. The interactive card is returned immediately. The synth
 
 Connect a server-side Streamable HTTP client to http://127.0.0.1:8080/mcp with Authorization: Bearer followed by the generated key. Use POST with application/json and accept both application/json and text/event-stream. Only login uses an SSE response. The endpoint is stateless and rejects browser Origins. For ChatGPT expose HTTPS through an external OAuth sidecar, validate grants there and replace the incoming authorization header with API_KEY. Block direct backend access. Client compatibility depends on the sidecar and client policy.
 
+### Listener and health
+
+LISTEN_ADDR defaults to `:8080`. With an OAuth sidecar in the same network namespace, set `LISTEN_ADDR=127.0.0.1:8081` and point the sidecar at `http://127.0.0.1:8081/mcp`. Loopback is reachable only inside that namespace. Pass LISTEN_ADDR to the gateway at runtime.
+
+GET or HEAD /healthz returns 204 with an empty body and requires no credentials. This checks the HTTP listener only. It never opens a session, queries account state or runs the adapter. POST /mcp still requires the original Bearer key.
+
+### Operational logs
+
+The gateway emits JSON lines to stderr. Match the server-generated X-Request-ID response header to trace_id across http.request, mcp.tool, cli.call and background login.finish events. HTTP status describes transport only. Check the operation, code and duration_ms to diagnose tool failures even when HTTP returns 200. SDK validation may reject a request before a tool runs.
+
+An order.reserved event means the one-shot preview was consumed. For order_outcome_unknown or payment_unavailable check the existing order in Meituan before taking any further action. Never replay a submission. The gateway cannot observe payments made by another MCP.
+
+Logs omit caller-supplied IDs, addresses, account and order identifiers, request and response bodies, raw errors, authorization headers, links, payment challenges and CLI arguments. Keep reverse proxy and host logging equally restrictive.
+
 ## Containers
 
 Build with `docker build -t gateway .`. For a self-contained static Linux adapter matching the target architecture, mount an executable file and an existing dedicated state directory. Set ADAPTER and STATE_DIR to absolute host paths. Prepare the state directory with mode 0700 and owner 65532. Provide API_KEY through the environment.
