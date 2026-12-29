@@ -162,6 +162,7 @@ func challengeOutcome(ctx context.Context, v reply, err error) string {
 	default:
 		kind = "unknown"
 	}
+	logger := requestLog(ctx).With("type", kind, "has_link", v.URL != "")
 	code := "awaiting"
 	switch {
 	case err != nil:
@@ -172,10 +173,12 @@ func challengeOutcome(ctx context.Context, v reply, err error) string {
 		code = "unexpected_type"
 	case v.URL == "":
 		code = "missing_link"
-	case !businessLink(v.URL):
-		code = "invalid_link"
+	default:
+		if reason := linkRejection(v.URL); reason != "" {
+			code = "invalid_link"
+			logger = logger.With("reason", reason)
+		}
 	}
-	logger := requestLog(ctx).With("type", kind, "has_link", v.URL != "")
 	if code == "cached" || code == "awaiting" {
 		logger.Info("login.challenge", "code", code)
 	} else {

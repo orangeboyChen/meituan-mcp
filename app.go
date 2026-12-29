@@ -58,20 +58,37 @@ func registerApps(s *mcp.Server) {
 }
 
 func businessLink(raw string) bool {
-	if !secureLink(raw) || strings.ContainsAny(raw, "\\\r\n\t") {
-		return false
+	return linkRejection(raw) == ""
+}
+
+// Only return fixed categories. Parse errors can include the entire input.
+func linkRejection(raw string) string {
+	if strings.ContainsAny(raw, "\\\r\n\t") {
+		return "parse"
 	}
-	u, _ := url.Parse(raw)
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "parse"
+	}
+	if u.Scheme != "https" {
+		return "scheme"
+	}
+	if u.Hostname() == "" {
+		return "parse"
+	}
+	if u.User != nil {
+		return "userinfo"
+	}
 	if u.Port() != "" && u.Port() != "443" {
-		return false
+		return "port"
 	}
 	h := strings.ToLower(u.Hostname())
 	for _, domain := range []string{"meituan.com", "meituan.net", "dianping.com"} {
 		if h == domain || strings.HasSuffix(h, "."+domain) {
-			return true
+			return ""
 		}
 	}
-	return false
+	return "host"
 }
 
 func safePhoto(raw string) bool {
