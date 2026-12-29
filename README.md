@@ -14,7 +14,7 @@ With Go 1.26.2 or later and a POSIX shell, run in an isolated development enviro
     export CLI_COMMAND="$PWD/fake.sh"
     go run .
 
-Call login once with {} and a progress token. The synthetic adapter completes locally. Use ./smoke.sh for a disposable container test.
+Call login once with {}. The interactive card is returned immediately. The synthetic adapter completes locally. Use ./smoke.sh for a disposable container test.
 
 Connect a server-side Streamable HTTP client to http://127.0.0.1:8080/mcp with Authorization: Bearer followed by the generated key. Use POST with application/json and accept both application/json and text/event-stream. Only login uses an SSE response. The endpoint is stateless and rejects browser Origins. For ChatGPT expose HTTPS through an external OAuth sidecar, validate grants there and replace the incoming authorization header with API_KEY. Block direct backend access. Client compatibility depends on the sidecar and client policy.
 
@@ -55,7 +55,7 @@ Each command gets a private 0700 directory with restored 0600 files. The databas
 
 Each command returns a single JSON object, at most 1 MiB, within a 30-second foreground deadline except for the single background login worker. Exit zero on handled responses including previously claimed coupons. Negative ok or success flags fail closed except for the explicit coupon cache case. The adapter must return safe display fields and keep diagnostics private. See the [public command guide](https://github.com/orangeboyChen/meituan-living-assistant/blob/main/SKILL.md) and synthetic examples in fake.sh.
 
-API_KEY requires at least 32 characters. One Bearer key grants access to all six tools for the same account. Keep OAuth in the external sidecar. Disable request and response capture in proxies and clients. Require explicit user approval before claiming coupons or submitting an order. The client is responsible for collecting consent.
+API_KEY requires at least 32 characters. One Bearer key grants access to six business tools and one app-only status reader for the same account. Keep OAuth in the external sidecar. Disable request and response capture in proxies and clients. Require explicit user approval before claiming coupons or submitting an order. The client is responsible for collecting consent.
 
 | Discovery tool | CLI and result |
 | --- | --- |
@@ -71,10 +71,16 @@ Search preserves productId, poiId, productName, poiName, distanceText, imageUrl 
 | login | Use {} when login is needed. Show the private HTTPS link and locally generated QR image together. The link remains usable if rendering fails. |
 | claim_coupons | Actually claims coupons. Require an explicit request and confirmed=true. Return coupon names, discounts, thresholds, validity and claim status where supplied. Already-claimed results have zero new coupons. Never claim during search or purchase. |
 
-### Sign-in lifecycle
+### MCP Apps and sign-in
 
-1. Call the requested tool directly. On login_required call login once privately. Set params._meta.progressToken on tools/call. The POST response uses text/event-stream. Display the first notifications/progress message immediately. Its params._meta contains authorization_url, expires and optional qr_png_base64. Render the image locally and show the link privately. Subsequent progress messages only keep the connection active. Wait for the JSON-RPC result with the same request ID. Never poll.
-2. The gateway waits on the worker completion signal for up to ten minutes. A cached session is verified online. Keep proxy buffering off and permit an eleven-minute stream. If the client omits the progress token, login immediately returns the link and QR as ordinary tool content. Resume once after user authorization. Disconnecting leaves the original authorization active until expiry. On failure or expiry use action=retry once. Retry reads only. Never replay writes.
+Expose the existing authenticated /mcp endpoint through HTTPS and the existing OAuth sidecar. Configure a ChatGPT custom connector or LobeHub client with MCP Apps enabled, then refresh tool discovery. No additional UI service, role, key or JavaScript dependency is required. Support depends on the host implementing the MCP Apps bridge.
+
+The five interactive tools advertise UI resources in _meta.ui.resourceUri. An authenticated resources/list or resources/read returns only a generic embedded HTML card with MIME type text/html;profile=mcp-app. The iframe initializes over JSON-RPC postMessage, receives tool input and results from the parent, and requests tools/call or ui/open-link through that bridge. Remote scripts, direct API calls, nested frames, local storage and app credentials are unnecessary. Product photos are restricted to specific image origins and omit query strings and fragments. Unsupported images fall back to text. Never send tool responses or private URLs to logs, caches or third-party QR generators.
+
+Search cards reuse the original input and both cursors for paging. Selection opens a quantity step and prepare_order only. The confirmation button uses the exact unexpired preview ID once. Confirming creates an unpaid order. Users independently open the payment page or scan the returned payment image. The final charge may differ from the reference price. Coupon cards only display the result of an explicitly approved claim.
+
+1. On login_required, invoke login privately once. It immediately returns structuredContent with status and expiry, plus a private link and locally generated PNG in the authenticated tool response. The App uses check_login with the attempt_id every five seconds while visible and awaiting, stopping at expiry, error, teardown or a terminal result. This read-only app tool never creates a link or invokes the adapter. A single background worker waits up to ten minutes.
+2. Non-App clients get short text and an image when available. Show the private link and QR together. Resume login once after user authorization. Never have the model poll. Retry only the original read once. Never repeat a write. On failed or expired use action=retry explicitly. Session checks validate both the cached and online session.
 3. Use action=reauthorize or action=logout with confirmed=true only after an explicit request. Revocation clears database credentials before invoking logout in an isolated copy. A successful cache-clear flag and missing session on get-token verify local sign-out. An unverified logout leaves database access revoked. Upstream revocation across other devices is unverified.
 
 The operator adapter must support get-device-token, auth-get-code (type auth_link with an HTTPS url), auth-poll-token, get-token, check-login and logout. Validate the session using the adapter in isolation before production use. Never send credentials in tool arguments.
@@ -86,6 +92,12 @@ The operator adapter must support get-device-token, auth-get-code (type auth_lin
 3. Show the returned order ID and available HTTPS payment link and QR image privately. Never generate a QR from a payment link. Verify the final amount and terms on the payment page. Users handle payment themselves.
 
 PostgreSQL uniquely identifies a selection by session generation, search request, product, store and city. The preview ID correlates an explicit confirmation. A transaction moves pending to unknown before invoking the adapter. A valid response records submitted. Ambiguous outcomes, timeouts and crashes consume the preview permanently. Check the upstream order list manually before making another purchase. A fresh search can issue a distinct request ID. There is no upstream exactly-once guarantee.
+
+## Card verification
+
+Run `node tests/apps.cjs` with Playwright available on the local Node module path and a local Chromium executable (optionally set CHROME_BIN). The fixture runs the embedded page in a sandboxed iframe, denies network requests, simulates the host bridge and clicks through a synthetic purchase. It verifies hostile text handling, pagination, explicit purchase confirmation, logout confirmation, status transitions and host link requests. It cannot connect to a live account.
+
+For a real supported host, refresh connector discovery after updating the server. Verify images, private link opening, tool calls from the component, and OAuth forwarding separately. When a client does not expose card-to-tool calls, continue in chat and provide the preview ID explicitly before any order creation. Do not paste API credentials into cards.
 
 ## Verification and release
 

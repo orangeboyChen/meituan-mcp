@@ -48,7 +48,7 @@ type coupon struct {
 type result = map[string]any
 
 func add[T any](s *mcp.Server, name, description string, read bool, f func(context.Context, T) (result, error)) {
-	mcp.AddTool(s, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: read, DestructiveHint: &[]bool{!read}[0]}}, func(ctx context.Context, _ *mcp.CallToolRequest, in T) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Meta: toolUI(name), Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: read, DestructiveHint: &[]bool{!read}[0]}}, func(ctx context.Context, _ *mcp.CallToolRequest, in T) (*mcp.CallToolResult, any, error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		out, e := f(ctx, in)
@@ -59,12 +59,12 @@ func add[T any](s *mcp.Server, name, description string, read bool, f func(conte
 			slog.Warn("tool failed", "tool", name, "code", e.Error())
 			message := e.Error()
 			if errors.Is(e, loginRequired) {
-				message = "login_required: Call login once in a private channel. Display the private QR and link immediately when available. Never poll. After authentication retry only the original read once. Never repeat a write or reuse consent."
+				message = "login_required: Call login once privately. Use the card or show the private link and QR. Never poll. Retry only the original read once after authorization. Never replay writes."
 
 			}
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}, nil, nil
 		}
-		return nil, out, nil
+		return cardResult(name, out)
 	})
 }
 
@@ -72,7 +72,7 @@ func register(s *mcp.Server, session *loginSession) {
 	c := session.cli
 
 	b := &service{runner: c, db: session.store.database}
-	add(s, "search_products", "Supply keyword and either city-qualified address alone or lat, lng and positive city_id together. Use only user-provided locations. For page > 1 reuse both query_id and request_id from the previous result and keep the same filters. Defaults: page 1, page_size 10, max_distance_km 8.", true, b.search)
+	add(s, "search_products", "Supply keyword and either city-qualified address alone or lat, lng and positive city_id together. Use only user-provided locations. Use the interactive cards when available; do not repeat the product list. For page > 1 reuse both query_id and request_id from the previous result and keep the same filters. Defaults: page 1, page_size 10, max_distance_km 8.", true, b.search)
 	add(s, "hotwords", "Get popular keywords for a positive city_id.", true, func(ctx context.Context, i city) (result, error) {
 		if i.City <= 0 {
 			return nil, invalid
@@ -80,7 +80,9 @@ func register(s *mcp.Server, session *loginSession) {
 		v, e := c.Run(ctx, "hotword", "--city-id", strconv.Itoa(i.City))
 		return result{"words": v.HotWords}, e
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "login", Description: "Call once privately on login_required. Request progress and display the QR and HTTPS link immediately. Wait for the final status. Never poll or log the link. If awaiting is returned without streaming, resume once after user authorization. Use retry after failure or expiry. Reauthorize and logout require explicit consent."}, session.login)
+	registerApps(s)
+	add(s, "login", "Call privately on login_required. Display the interactive authorization card immediately. The app follows the result. Without a UI show the QR and link privately, resume once after user authorization. Never poll. Use retry on failure or expiry. Explicit consent is required for logout and reauthorize. Never log links.", false, session.check)
+	add(s, "check_login", "Read only the status of the current authorization card.", true, session.progress)
 	add(s, "claim_coupons", "Actually claims coupons. Require an explicit user request and confirmed=true. Never invoke during search or purchase.", false, func(ctx context.Context, i consent) (result, error) {
 		if !i.Confirmed {
 			return nil, invalid
@@ -102,7 +104,7 @@ func register(s *mcp.Server, session *loginSession) {
 		return result{"status": status, "new_count": *v.CouponCount, "coupons": v.Coupons}, nil
 	})
 
-	add(s, "prepare_order", "Use selection_id from search. Show reference price, item, store and quantity. This creates an unpaid order only after confirmation. Show all returned details including preview_id and expiry before requesting explicit confirmation.", false, b.prepare)
+	add(s, "prepare_order", "Use selection_id from search. Prefer the interactive card and keep your text short. Show reference price, item, store and quantity. This creates an unpaid order only after confirmation. Show all returned details including preview_id and expiry before requesting explicit confirmation.", false, b.prepare)
 	add(s, "confirm_order", "Submit once only after explicit user confirmation of this exact preview_id. Never pay or retry.", false, b.confirm)
 }
 func valid(s string) bool {
@@ -172,6 +174,9 @@ func (b *service) search(ctx context.Context, i input) (result, error) {
 		return nil, e
 	}
 	for idx, p := range v.ProductList {
+		if !safePhoto(p.ImageURL) {
+			v.ProductList[idx].ImageURL = ""
+		}
 		if strings.HasPrefix(p.SalePrice.String(), "-") {
 			v.ProductList[idx].SalePrice = ""
 		}

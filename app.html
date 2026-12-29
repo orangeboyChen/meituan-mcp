@@ -1,0 +1,784 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'sha256-__HASH__'; style-src 'unsafe-inline'; img-src data: __IMAGES__; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --surface: light-dark(white, #222326);
+        --ink: light-dark(#211f19, #fcf9ef);
+        --muted: light-dark(#665f51, #cec8bc);
+        --line: light-dark(#e9e6dd, #454339);
+        --gold: #ffcc25;
+        --orange: light-dark(#bc4108, #ffa674);
+        font:
+          15px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          "PingFang SC",
+          "Microsoft YaHei",
+          sans-serif;
+        color: var(--ink);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      body {
+        overflow-wrap: anywhere;
+      }
+      main {
+        background: var(--surface);
+        border-radius: 18px;
+        border: 1px solid var(--line);
+        overflow: hidden;
+      }
+      header,
+      .row,
+      footer,
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      header,
+      footer {
+        justify-content: space-between;
+        padding: 15px 19px;
+      }
+      header {
+        background: linear-gradient(115deg, #ffce2e, #ffe789);
+        color: #2e2411;
+      }
+      footer {
+        border-top: 1px solid var(--line);
+        flex-wrap: wrap;
+      }
+      h2 {
+        font-size: 18px;
+        letter-spacing: 0.02em;
+      }
+      header span {
+        font-size: 13px;
+        font-weight: 600;
+      }
+      h3 {
+        font-size: 16px;
+        line-height: 1.45;
+        margin: 4px 0 6px;
+      }
+      p,
+      small,
+      label {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        padding: 8px 14px;
+      }
+      button {
+        cursor: pointer;
+        min-height: 40px;
+        font-weight: 600;
+        font-size: 14px;
+      }
+      button:hover {
+        filter: brightness(0.96);
+      }
+      button:focus-visible,
+      input:focus-visible {
+        outline: 3px solid #3686d8;
+        outline-offset: 1px;
+      }
+      button:disabled {
+        cursor: default;
+        opacity: 0.48;
+      }
+      .primary {
+        background: var(--gold);
+        color: #2b2108;
+        border-color: var(--gold);
+      }
+      .danger {
+        color: #b42318;
+        background: #fff0ee;
+      }
+      section {
+        padding: 18px 19px;
+      }
+      .row {
+        align-items: flex-start;
+        border-bottom: 1px solid var(--line);
+        padding: 16px 0;
+      }
+      .row:first-child {
+        padding-top: 0;
+      }
+      .row:last-child {
+        border: 0;
+        padding-bottom: 0;
+      }
+      .photo {
+        object-fit: cover;
+        width: clamp(72px, 24vw, 124px);
+        aspect-ratio: 1;
+        flex: none;
+        border-radius: 12px;
+      }
+      .copy {
+        flex: 1;
+        min-width: 0;
+      }
+      .price {
+        font-size: 21px;
+        font-weight: 700;
+        color: var(--orange);
+        font-variant-numeric: tabular-nums;
+      }
+      .actions {
+        margin-top: 12px;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .split {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+      }
+      .qr {
+        display: block;
+        max-width: 100%;
+        width: 192px;
+        aspect-ratio: 1;
+        object-fit: contain;
+        margin: auto;
+        padding: 6px;
+        background: white;
+        border-radius: 12px;
+      }
+      .center {
+        text-align: center;
+      }
+      .center .actions {
+        justify-content: center;
+      }
+      .center h3 {
+        margin: 12px 0 4px;
+      }
+      .coupon {
+        padding: 14px;
+        margin: 0 0 10px;
+        border: 1px solid var(--line);
+        border-left: 5px solid #ffc200;
+        border-radius: 10px;
+      }
+      dt {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      dd {
+        margin: 0;
+        text-align: right;
+        font-weight: 600;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 9px 16px;
+        margin: 16px 0;
+        padding: 14px 0;
+        border-block: 1px dashed var(--line);
+      }
+      input {
+        width: 74px;
+        padding: 7px 6px;
+      }
+      .alert {
+        padding: 0 18px 14px;
+        color: var(--orange);
+      }
+      .alert:empty {
+        display: none;
+      }
+      .notice {
+        margin-top: 10px;
+      }
+      main[aria-busy="true"] button {
+        opacity: 0.6;
+        pointer-events: none;
+      }
+      @media (max-width: 355px) {
+        section,
+        header,
+        footer {
+          padding: 12px;
+        }
+        .row {
+          gap: 9px;
+        }
+        .split button {
+          width: 100%;
+        }
+        .photo {
+          width: 68px;
+        }
+      }
+    </style>
+  </head>
+  <body data-view="__VIEW__">
+    <main>
+      <header>
+        <h2>美团</h2>
+        <span></span>
+      </header>
+      <section>正在连接…</section>
+      <p class="alert" role="status" aria-live="polite"></p>
+    </main>
+    <script>
+      "use strict";
+      const card = document.querySelector("main"),
+        title = document.querySelector("h2"),
+        tag = document.querySelector("header span"),
+        area = document.querySelector("section"),
+        alertBox = document.querySelector(".alert");
+      const initial = document.body.dataset.view;
+      const origin = (() => {
+        try {
+          return new URL(document.referrer).origin;
+        } catch {
+          return "*";
+        }
+      })();
+      let peer = origin,
+        ready = false,
+        serial = 0,
+        epoch = 0,
+        locked = false,
+        timer,
+        expiresTimer,
+        closed = false,
+        input = {},
+        host = {};
+      const pending = new Map();
+      function send(msg) {
+        parent.postMessage(
+          { jsonrpc: "2.0", ...msg },
+          peer === "null" ? "*" : peer,
+        );
+      }
+      function notify(method, params = {}) {
+        send({ method, params });
+      }
+      function request(method, params, ttl = 35000) {
+        const id = ++serial;
+        return new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => {
+            pending.delete(id);
+            reject(new Error("timeout"));
+          }, ttl);
+          pending.set(id, { resolve, reject, timeout });
+          send({ id, method, params });
+        });
+      }
+      function node(parentNode, type, value, cls) {
+        const n = document.createElement(type);
+        if (cls) n.className = cls;
+        if (value !== undefined) n.textContent = String(value);
+        parentNode.append(n);
+        return n;
+      }
+      function button(parentNode, text, fn, cls = "") {
+        const b = node(parentNode, "button", text, cls);
+        b.type = "button";
+        b.addEventListener("click", (event) => {
+          if (event.isTrusted && !locked && !closed && b.isConnected) fn(b);
+        });
+        return b;
+      }
+      function safe(raw, image = false) {
+        if (
+          typeof raw !== "string" ||
+          !/^https:\/\//i.test(raw) ||
+          /[\\\s]/.test(raw)
+        )
+          return "";
+        try {
+          const u = new URL(raw);
+          if (u.username || u.password || u.port) return "";
+          if (image)
+            return [
+              "p0.meituan.net",
+              "p1.meituan.net",
+              "p2.meituan.net",
+              "img.meituan.net",
+            ].includes(u.hostname) &&
+              !u.search &&
+              !u.hash
+              ? u.href
+              : "";
+          return /(^|\.)(meituan\.com|dianping\.com|meituan\.net)$/.test(
+            u.hostname,
+          )
+            ? u.href
+            : "";
+        } catch {
+          return "";
+        }
+      }
+      function openButton(root, label, url) {
+        const link = safe(url);
+        if (!link) return;
+        button(
+          root,
+          label,
+          async () => {
+            try {
+              if (host.openLinks === false) throw new Error();
+              const reply = await request("ui/open-link", { url: link }, 8000);
+              if (reply?.isError) throw new Error();
+            } catch {
+              alertBox.textContent = "宿主无法打开链接，请在原会话中查看。";
+            }
+          },
+          "primary",
+        );
+      }
+      function reset(label, subtitle = "") {
+        clearTimeout(timer);
+        clearTimeout(expiresTimer);
+        epoch++;
+        title.textContent = label;
+        tag.textContent = subtitle;
+        area.replaceChildren();
+        area.className = "";
+        card.querySelector("footer")?.remove();
+        alertBox.textContent = "";
+      }
+      function picture(root, src, alt, cls) {
+        if (!src) return;
+        const img = node(root, "img", undefined, cls);
+        img.alt = alt;
+        img.referrerPolicy = "no-referrer";
+        img.addEventListener("error", () => img.remove());
+        img.src = src;
+      }
+      function money(n) {
+        return n == null || n === "" || !Number.isFinite(+n) || +n < 0
+          ? "价格待核实"
+          : "¥" + Number(n).toFixed(2);
+      }
+      function clock(v) {
+        return new Date(v).toLocaleTimeString("zh-CN", {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+        });
+      }
+      function ask(root, label, action, fn) {
+        const buttons = node(root, "div", undefined, "actions");
+        button(buttons, label, () => {
+          buttons.replaceChildren();
+          button(buttons, action, fn, "danger");
+          button(buttons, "取消", () => {
+            buttons.remove();
+            ask(root, label, action, fn);
+          });
+        });
+      }
+      async function call(name, args, next, write = false) {
+        if (locked || closed) return;
+        const rev = epoch;
+        locked = true;
+        card.setAttribute("aria-busy", "true");
+        alertBox.textContent = "";
+        try {
+          const res = await request("tools/call", { name, arguments: args });
+          if (closed || rev !== epoch) return;
+          if (!res || res.isError || !res.structuredContent) throw new Error();
+          next(res.structuredContent, res._meta || {});
+        } catch {
+          if (closed || rev !== epoch) return;
+          if (write) {
+            reset("操作结果待核实");
+            node(area, "p", "请到美团 App 查看订单或账户状态，不要重复提交。");
+          } else {
+            alertBox.textContent = "暂时无法获取结果，请稍后再试。";
+          }
+        } finally {
+          locked = false;
+          card.setAttribute("aria-busy", "false");
+        }
+      }
+      function account(d, meta = {}) {
+        const phase = d.status;
+        reset(
+          "美团账号",
+          {
+            authenticated: "已登录",
+            awaiting: "等待扫码",
+            failed: "授权失败",
+            expired: "已过期",
+            signed_out: "已退出",
+          }[phase] || "请重试",
+        );
+        area.className = "center";
+        const actions = () => node(area, "div", undefined, "actions");
+        const login = (action) =>
+          call(
+            "login",
+            action ? { action, confirmed: true } : {},
+            account,
+            action === "logout" || action === "reauthorize",
+          );
+        if (phase === "awaiting") {
+          const until = Date.parse(d.expires);
+          const rev = epoch;
+          if (!Number.isFinite(until) || until <= Date.now()) {
+            account({ status: "expired" });
+            return;
+          }
+          if (
+            typeof meta.qr_png_base64 === "string" &&
+            /^iVBOR[A-Za-z0-9+/=]{1,450000}$/.test(meta.qr_png_base64)
+          ) {
+            picture(
+              area,
+              "data:image/png;base64," + meta.qr_png_base64,
+              "美团登录二维码",
+              "qr",
+            );
+          }
+          node(area, "h3", "扫码或打开链接，任选一种");
+          node(area, "p", clock(d.expires) + " 前有效，请勿转发");
+          const controls = actions();
+          openButton(controls, "打开授权链接", meta.authorization_url);
+          expiresTimer = setTimeout(
+            () => {
+              if (epoch === rev) account({ status: "expired" });
+            },
+            Math.min(600000, until - Date.now()),
+          );
+          const check = async () => {
+            if (closed || rev !== epoch) return;
+            if (document.hidden || locked) {
+              schedule();
+              return;
+            }
+            await call("check_login", { attempt_id: d.attempt_id }, (v) => {
+              if (v.status !== "awaiting") account(v);
+            });
+            if (rev === epoch) {
+              if (alertBox.textContent) {
+                clearTimeout(timer);
+                return;
+              }
+              schedule();
+            }
+          };
+          function schedule() {
+            timer = setTimeout(check, 5000);
+          }
+          button(controls, "已授权，检查状态", () => {
+            clearTimeout(timer);
+            check();
+          });
+          if (d.attempt_id) schedule();
+        } else if (phase === "authenticated") {
+          node(area, "h3", "登录成功");
+          node(area, "p", "可以继续查看附近团购了。");
+          ask(area, "退出登录", "确认退出", () => login("logout"));
+          ask(area, "切换账号", "确认重新授权", () => login("reauthorize"));
+        } else {
+          const signed = phase === "signed_out";
+          node(
+            area,
+            "h3",
+            signed
+              ? "已退出当前账号"
+              : phase === "expired"
+                ? "二维码已失效"
+                : "本次授权未完成",
+          );
+          button(
+            actions(),
+            signed ? "重新登录" : "获取新二维码",
+            () => login(signed ? "" : "retry"),
+            "primary",
+          );
+        }
+      }
+      function offers(d, params) {
+        const list = Array.isArray(d.products) ? d.products : [];
+        const page = Number(d.page) || 1;
+        reset("附近团购", "第 " + page + " 页");
+        if (!list.length) node(area, "p", "本页没有符合条件的团购。");
+        for (const p of list) {
+          const row = node(area, "article", undefined, "row");
+          picture(row, safe(p.imageUrl, true), "商品图", "photo");
+          const info = node(row, "div", undefined, "copy");
+          node(
+            info,
+            "p",
+            [p.poiName, p.distanceText].filter(Boolean).join(" · "),
+          );
+          node(info, "h3", p.productName || "团购商品");
+          const controls = node(info, "div", undefined, "split");
+          node(controls, "span", money(p.salePrice), "price");
+          if (p.selection_id)
+            button(
+              controls,
+              "选购",
+              () => selectOffer(p, () => offers(d, params)),
+              "primary",
+            );
+        }
+        if (list.length)
+          node(area, "p", "每份展示价仅供参考，请以付款页为准。", "notice");
+        const foot = node(card, "footer");
+        node(
+          foot,
+          "small",
+          d.is_last_page ? "已到最后一页" : "共 " + list.length + " 项",
+        );
+        if (
+          d.is_last_page === false &&
+          d.query_id &&
+          d.request_id &&
+          params.keyword
+        ) {
+          button(foot, "下一页 →", () =>
+            call(
+              "search_products",
+              {
+                ...params,
+                page: page + 1,
+                query_id: d.query_id,
+                request_id: d.request_id,
+              },
+              (v) => offers(v, params),
+            ),
+          );
+        }
+      }
+      function selectOffer(p, back) {
+        reset("核对选择");
+        node(area, "h3", p.productName);
+        node(area, "p", p.poiName);
+        const controls = node(area, "div", undefined, "actions");
+        const label = node(controls, "label", "购买份数 ");
+        const count = node(label, "input");
+        count.type = "number";
+        count.min = 1;
+        count.max = 99;
+        count.value = 1;
+        button(
+          controls,
+          "查看预览",
+          () => {
+            if (!count.reportValidity() || !count.value) return;
+            call(
+              "prepare_order",
+              { selection_id: p.selection_id, quantity: count.valueAsNumber },
+              (v) => preview(v, back),
+            );
+          },
+          "primary",
+        );
+        button(controls, "返回", back);
+      }
+      function coupons(d) {
+        reset(
+          d.status === "already_claimed" ? "今天已领过" : "优惠券",
+          "本次新领 " + (d.new_count || 0) + " 张",
+        );
+        if (!d.coupons?.length) node(area, "p", "暂无可展示的券明细。");
+        for (const c of d.coupons || []) {
+          const ticket = node(area, "article", undefined, "coupon");
+          node(ticket, "h3", c.name || "优惠券");
+          node(ticket, "strong", c.discount_info || "优惠以券面为准", "price");
+          node(ticket, "p", c.valid_period || "请在美团 App 核对有效期");
+        }
+      }
+      function preview(d, back) {
+        reset("核对订单", "待确认");
+        node(area, "h3", d.product_name);
+        node(area, "p", d.poi_name);
+        const lines = node(area, "dl");
+        for (const [label, value] of [
+          ["参考单价", money(d.reference_price_cny)],
+          ["数量", d.quantity + " 份"],
+          ["确认截止", clock(d.expires)],
+          ["预览编号", d.preview_id],
+        ]) {
+          node(lines, "dt", label);
+          node(lines, "dd", value);
+        }
+        node(
+          area,
+          "p",
+          "团购展示价仅供参考，最终价格和条款请在支付页核实。确认只创建待付款订单，不会扣款或自动领券。",
+        );
+        const bar = node(area, "div", undefined, "actions");
+        const submit = button(
+          bar,
+          "确认创建待付款订单",
+          () => {
+            if (Date.now() >= end) {
+              expire();
+              return;
+            }
+            submit.disabled = true;
+            call(
+              "confirm_order",
+              { preview_id: d.preview_id, confirmed: true },
+              checkout,
+              true,
+            );
+          },
+          "primary",
+        );
+        const end = Date.parse(d.expires);
+        function expire() {
+          submit.disabled = true;
+          tag.textContent = "预览已过期";
+          alertBox.textContent = "请重新选择商品。";
+        }
+        if (!Number.isFinite(end) || end <= Date.now()) expire();
+        else
+          expiresTimer = setTimeout(expire, Math.min(90000, end - Date.now()));
+        if (back) button(bar, "取消", back);
+      }
+      function checkout(d) {
+        reset("待付款订单", "尚未支付");
+        if (d.status !== "unpaid" || !d.order_id) {
+          node(area, "p", "请在美团 App 的订单列表核实结果，不要重复提交。");
+          return;
+        }
+        node(area, "h3", "订单号 " + d.order_id);
+        node(area, "p", "请在付款页核实最终金额与使用条件。请自行付款。");
+        const image = safe(d.payment_qr_image, true);
+        if (image) {
+          picture(area, image, "支付二维码", "qr");
+          node(area, "p", "请用美团 App 扫码。");
+        }
+        openButton(
+          node(area, "div", undefined, "actions"),
+          "打开付款页",
+          d.payment_url,
+        );
+        node(area, "p", "也可在美团 App 订单列表里完成支付。", "notice");
+      }
+      function render(v) {
+        const d = v.structuredContent || {};
+        if (v.isError) {
+          reset("暂时无法显示");
+          node(area, "p", "请在会话中查看提示。");
+          return;
+        }
+        switch (initial) {
+          case "account":
+            account(d, {
+              authorization_url: v._meta?.authorization_url,
+              qr_png_base64:
+                v._meta?.qr_png_base64 ||
+                v.content?.find(
+                  (c) => c.type === "image" && c.mimeType === "image/png",
+                )?.data,
+            });
+            break;
+          case "offers":
+            offers(d, input);
+            break;
+          case "coupons":
+            coupons(d);
+            break;
+          case "preview":
+            preview(d);
+            break;
+          case "checkout":
+            checkout(d);
+            break;
+        }
+      }
+      // MCP Apps JSON-RPC bridge. The parent may be a sandbox proxy with an
+      // opaque origin. Pin its source and origin at initialization.
+      window.addEventListener("message", (event) => {
+        const m = event.data;
+        if (
+          closed ||
+          event.source !== parent ||
+          m?.jsonrpc !== "2.0" ||
+          (event.origin !== peer && peer !== "*")
+        )
+          return;
+        if (m.id !== undefined && !m.method) {
+          const p = pending.get(m.id);
+          if (!p) return;
+          pending.delete(m.id);
+          clearTimeout(p.timeout);
+          if (m.error) p.reject(new Error("host"));
+          else {
+            if (!ready) peer = event.origin || "*";
+            p.resolve(m.result);
+          }
+          return;
+        }
+        if (!ready) return;
+        if (m.method === "ui/notifications/tool-input")
+          input = m.params?.arguments || {};
+        if (m.method === "ui/notifications/tool-result") render(m.params || {});
+        if (m.method === "ui/notifications/tool-cancelled") {
+          reset("操作已取消");
+          node(area, "p", "如已提交，请到订单列表核实结果。");
+        }
+        if (m.method === "ui/resource-teardown") {
+          closed = true;
+          clearTimeout(timer);
+          clearTimeout(expiresTimer);
+          send({ id: m.id, result: {} });
+        }
+      });
+      request(
+        "ui/initialize",
+        {
+          appInfo: { name: "Meituan", version: "1.0.0" },
+          appCapabilities: {},
+          protocolVersion: "2026-01-26",
+        },
+        10000,
+      )
+        .then((v) => {
+          host = v.hostCapabilities || {};
+          ready = true;
+          notify("ui/notifications/initialized");
+          new ResizeObserver(() =>
+            notify("ui/notifications/size-changed", {
+              height: Math.ceil(card.getBoundingClientRect().height),
+            }),
+          ).observe(card);
+        })
+        .catch(() => {
+          alertBox.textContent = "当前客户端无法连接卡片，请使用工具结果。";
+        });
+    </script>
+  </body>
+</html>

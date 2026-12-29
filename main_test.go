@@ -78,7 +78,39 @@ var _ = Describe("Gateway", func() {
 		for _, item := range listed.Result.Tools {
 			names = append(names, item.Name)
 		}
-		Expect(names).To(ConsistOf("login", "search_products", "hotwords", "claim_coupons", "prepare_order", "confirm_order"))
+		Expect(names).To(ConsistOf("login", "check_login", "search_products", "hotwords", "claim_coupons", "prepare_order", "confirm_order"))
+		for _, method := range []string{"resources/list", "resources/read"} {
+			call("bad", method, `{"uri":"ui://meituan/account/v1.html"}`, 401)
+		}
+		var resources struct {
+			Result struct {
+				Resources []struct{ URI, MIMEType string }
+			}
+		}
+		Expect(json.Unmarshal([]byte(call("client", "resources/list", "{}", 200)), &resources)).To(Succeed())
+		Expect(resources.Result.Resources).To(HaveLen(5))
+		list := call("client", "tools/list", "{}", 200)
+		for _, r := range resources.Result.Resources {
+			Expect(r.MIMEType).To(Equal(appType))
+			Expect(list).To(ContainSubstring(`"resourceUri":"` + r.URI + `"`))
+			var loaded struct {
+				Result struct {
+					Contents []struct {
+						URI, MIMEType, Text string
+						Meta                map[string]any `json:"_meta"`
+					}
+				}
+			}
+			Expect(json.Unmarshal([]byte(call("client", "resources/read", `{"uri":"`+r.URI+`"}`, 200)), &loaded)).To(Succeed())
+			Expect(loaded.Result.Contents).To(HaveLen(1))
+			html := loaded.Result.Contents[0]
+			Expect(html.URI).To(Equal(r.URI))
+			Expect(html.MIMEType).To(Equal(appType))
+			Expect(html.Meta).To(HaveKey("ui"))
+			Expect(html.Text).To(ContainSubstring("ui/initialize"))
+			Expect(html.Text).NotTo(ContainSubstring("demo.meituan.com"))
+			Expect(html.Text).NotTo(ContainSubstring("__HASH__"))
+		}
 		call("bad", "tools/call", `{"name":"claim_coupons","arguments":{"confirmed":true}}`, 401)
 		tool := func(key, name, args string) string {
 			return call(key, "tools/call", `{"name":"`+name+`","arguments":`+args+`}`, 200)
@@ -86,6 +118,17 @@ var _ = Describe("Gateway", func() {
 		Expect(tool("client", "search_products", `{"keyword":"expired","lat":0,"lng":0,"city_id":1}`)).To(ContainSubstring("Call login"))
 		link := tool("client", "login", "{}")
 		Expect(link).To(ContainSubstring("authorization_url"))
+		Expect(link).NotTo(ContainSubstring("check_after_seconds"))
+		var app struct {
+			Result struct {
+				StructuredContent struct {
+					Attempt string `json:"attempt_id"`
+				}
+			}
+		}
+		Expect(json.Unmarshal([]byte(link), &app)).To(Succeed())
+		Expect(app.Result.StructuredContent.Attempt).NotTo(BeEmpty())
+		Expect(tool("client", "check_login", `{"attempt_id":"bad!"}`)).To(ContainSubstring("invalid_arguments"))
 		Expect(link).To(ContainSubstring("image/png"))
 		Expect(link).To(ContainSubstring("iVBOR"))
 		Expect(link).NotTo(ContainSubstring("discarded"))
@@ -93,6 +136,7 @@ var _ = Describe("Gateway", func() {
 		// The tokenless compatibility path returns immediately. Wait for the
 		// synthetic worker directly, then model one explicit user resumption.
 		Eventually(func() string { a, _ := store.account(context.Background()); return a.Phase }, 3*time.Second, 25*time.Millisecond).Should(Equal("authenticated"))
+		Expect(tool("client", "check_login", `{"attempt_id":"`+app.Result.StructuredContent.Attempt+`"}`)).To(ContainSubstring("authenticated"))
 		Expect(tool("client", "login", "{}")).To(ContainSubstring(`"completed":true`))
 		for name, args := range map[string]string{"search_products": `{"keyword":"sample","address":"Synthetic City"}`, "hotwords": `{"city_id":1}`} {
 			Expect(tool("client", name, args)).To(ContainSubstring("structuredContent"), name)
@@ -101,6 +145,16 @@ var _ = Describe("Gateway", func() {
 		Expect(tool("client", "search_products", `{"keyword":"a","lat":0,"lng":0,"city_id":1}`)).To(ContainSubstring(`"salePrice":12.50`))
 		first := tool("client", "search_products", `{"keyword":"sample","address":"Synthetic City"}`)
 		Expect(first).To(ContainSubstring(`"is_last_page":false`))
+		var offerResponse struct {
+			Result struct {
+				Content           []struct{ Text string }
+				StructuredContent struct{ Products []product }
+			}
+		}
+		Expect(json.Unmarshal([]byte(first), &offerResponse)).To(Succeed())
+		Expect(offerResponse.Result.Content).To(HaveLen(1))
+		Expect(len(offerResponse.Result.Content[0].Text)).To(BeNumerically("<", 80))
+		Expect(offerResponse.Result.StructuredContent.Products[0].ImageURL).To(HavePrefix("https://p0.meituan.net/"))
 		Expect(first).To(ContainSubstring(`"request_id":"R"`))
 		next := tool("client", "search_products", `{"keyword":"sample","lat":0,"lng":0,"city_id":1,"page":2,"page_size":5,"query_id":"Q","request_id":"R","max_distance_km":15}`)
 		Expect(next).To(ContainSubstring(`"is_last_page":true`))

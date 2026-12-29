@@ -32,7 +32,11 @@ rpc(){
 }
 rpc '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' | grep -q serverInfo
 rpc '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' | grep -q search_products
-rpc '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"login","arguments":{},"_meta":{"progressToken":"scan"}}}' | awk '/notifications\/progress/ && /qr_png_base64/ && /authorization_url/{ready=1} /"id":7/ && /authenticated/ && ready{ok=1} END{exit !ok}'
+rpc '{"jsonrpc":"2.0","id":9,"method":"resources/list","params":{}}' | grep -q 'ui://meituan/account/v1.html'
+rpc '{"jsonrpc":"2.0","id":10,"method":"resources/read","params":{"uri":"ui://meituan/account/v1.html"}}' | grep -q 'ui/initialize'
+rpc '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"login","arguments":{},"_meta":{"progressToken":"scan"}}}' | grep -q qr_png_base64
+sleep 1
+rpc '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"login","arguments":{}}}' | grep -q authenticated
 rpc '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_products","arguments":{"keyword":"sample","address":"Synthetic City"}}}' | grep -q '"salePrice":12.50'
 rpc '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"claim_coupons","arguments":{"confirmed":false}}}' | grep -q 'invalid_arguments'
 rpc '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"search_products","arguments":{"keyword":"sample","lat":0,"lng":0,"city_id":1,"page":2,"query_id":"Q","request_id":"R","page_size":5,"max_distance_km":15}}}' | grep -q '"request_id":"R2"'
