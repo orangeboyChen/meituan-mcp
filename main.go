@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -114,8 +115,14 @@ func (s *stateRunner) Run(ctx context.Context, args ...string) (reply, error) {
 	return s.runner.Run(ctx, args...)
 }
 
-func (c command) Run(ctx context.Context, args ...string) (reply, error) {
-	if len(args) == 0 || ctx.Err() != nil {
+func (c command) Run(ctx context.Context, args ...string) (output reply, problem error) {
+	if len(args) == 0 {
+		return reply{}, failed
+	}
+	start := time.Now()
+	operation := commandName(args[0])
+	defer func() { logOperation(ctx, "cli.call", operation, start, nil, problem) }()
+	if ctx.Err() != nil {
 		return reply{}, failed
 	}
 	cmd := exec.Command(c.path, append(c.args[:len(c.args):len(c.args)], args...)...)
@@ -123,6 +130,7 @@ func (c command) Run(ctx context.Context, args ...string) (reply, error) {
 	cmd.Env = []string{"HOME=" + c.state, "PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8"}
 	out, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
+		requestLog(ctx).Warn("cli.start_failed", "operation", operation)
 		return reply{}, failed
 	}
 	pid := cmd.Process.Pid
@@ -142,7 +150,6 @@ func (c command) Run(ctx context.Context, args ...string) (reply, error) {
 
 	// A descendant can retain stdout after the leader exits, or the leader
 	// can close stdout early. Wait for both signals under the same deadline.
-	var problem error
 	for problem == nil && (read != nil || exited != nil) {
 		select {
 		case problem = <-read:
@@ -165,7 +172,11 @@ func (c command) Run(ctx context.Context, args ...string) (reply, error) {
 	}
 	var v reply
 	exitErr := cmd.Wait()
-	if problem != nil || ctx.Err() != nil || json.Unmarshal(data, &v) != nil {
+	if problem != nil || ctx.Err() != nil {
+		return reply{}, failed
+	}
+	if json.Unmarshal(data, &v) != nil {
+		requestLog(ctx).Warn("cli.invalid_json", "operation", operation)
 		return reply{}, failed
 	}
 	if args[0] == "order" && (v.Error == "UNKNOWN_COMMAND" || v.Error == "UNSUPPORTED") {
@@ -177,15 +188,24 @@ func (c command) Run(ctx context.Context, args ...string) (reply, error) {
 	if v.Error == "NO_TOKEN" || v.Error == "RE_LOGIN" || v.Code.String() == "401" {
 		return reply{}, loginRequired
 	}
-	if exitErr != nil || !v.accepted(args[0]) {
+	if exitErr != nil {
+		requestLog(ctx).Warn("cli.exit_failed", "operation", operation)
+		return reply{}, failed
+	}
+	if !v.accepted(args[0]) {
+		requestLog(ctx).Warn("cli.rejected", "operation", operation)
 		return reply{}, failed
 	}
 	return v, nil
 }
 
-type privateResponse struct{ http.ResponseWriter }
+type privateResponse struct {
+	http.ResponseWriter
+	status int
+}
 
-func (w privateResponse) WriteHeader(code int) {
+func (w *privateResponse) WriteHeader(code int) {
+	w.status = code
 	w.Header().Set("Cache-Control", "no-store")
 	w.ResponseWriter.WriteHeader(code)
 }
@@ -196,12 +216,21 @@ func (w privateResponse) Write(p []byte) (int, error) {
 func (w privateResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func handler(cli *vault, key string) http.Handler {
 	login := &loginSession{store: cli, cli: &stateRunner{runner: cli, gate: make(chan struct{}, 1)}, gate: make(chan struct{}, 1)}
-	s := mcp.NewServer(&mcp.Implementation{Name: "meituan-mcp", Version: "1.0.0"}, nil)
+	s := mcp.NewServer(&mcp.Implementation{Name: "meituan-mcp", Version: "1.0.0"}, &mcp.ServerOptions{Logger: slog.New(slog.DiscardHandler)})
 	register(s, login)
 	server := func(*http.Request) *mcp.Server { return s }
-	h := mcp.NewStreamableHTTPHandler(server, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	h := mcp.NewStreamableHTTPHandler(server, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, Logger: slog.New(slog.DiscardHandler)})
 	expected := sha256.Sum256([]byte("Bearer " + key))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return accessLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.URL.Path != "/mcp" || r.Header.Get("Origin") != "" {
 			w.WriteHeader(403)
 			return
@@ -218,9 +247,16 @@ func handler(cli *vault, key string) http.Handler {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		h.ServeHTTP(privateResponse{w}, r)
-	})
+		h.ServeHTTP(w, r)
+	}))
 }
+func listenAddr() string {
+	if addr := os.Getenv("LISTEN_ADDR"); addr != "" {
+		return addr
+	}
+	return ":8080"
+}
+
 func run() error {
 	key, p, d := os.Getenv("API_KEY"), os.Getenv("CLI_COMMAND"), os.Getenv("CLI_STATE")
 	var a []string
@@ -236,11 +272,17 @@ func run() error {
 	}
 	pool, _ := store.DB.DB()
 	defer pool.Close()
-	return (&http.Server{Addr: ":8080", Handler: handler(store, key), ReadTimeout: 10 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second}).ListenAndServe()
+	listener, err := net.Listen("tcp", listenAddr())
+	if err != nil {
+		return listenFailed
+	}
+	slog.Info("gateway.ready")
+	return (&http.Server{Handler: handler(store, key), ReadTimeout: 10 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second}).Serve(listener)
 }
 func main() {
-	if run() != nil {
-		slog.Error("startup", "code", "configuration_or_listener")
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	if err := run(); err != nil {
+		slog.Error("startup.failed", "code", errorCode(err))
 		os.Exit(1)
 	}
 }

@@ -496,7 +496,7 @@ func TestDatabaseIsolation(t *testing.T) {
 	if _, e := stale.check(ctx, loginInput{"retry", true}); e != invalid {
 		t.Fatal("unnecessary retry")
 	}
-	if stale.finish(pending, "authenticated", sealed)["status"] != "failed" {
+	if stale.finish(ctx, pending, "authenticated", sealed)["status"] != "failed" {
 		t.Fatal("stale completion")
 	}
 	v.cmd.state = "/missing-synthetic-home"

@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"errors"
-	"log/slog"
 
 	"regexp"
 	"strconv"
@@ -51,12 +50,13 @@ func add[T any](s *mcp.Server, name, description string, read bool, f func(conte
 	mcp.AddTool(s, &mcp.Tool{Meta: toolUI(name), Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: read, DestructiveHint: &[]bool{!read}[0]}}, func(ctx context.Context, _ *mcp.CallToolRequest, in T) (*mcp.CallToolResult, any, error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
+		start := time.Now()
 		out, e := f(ctx, in)
+		defer func() { logOperation(ctx, "mcp.tool", name, start, out, e) }()
 		if e != nil {
 			if ctx.Err() != nil && name != "confirm_order" {
 				e = errors.New("timeout")
 			}
-			slog.Warn("tool failed", "tool", name, "code", e.Error())
 			message := e.Error()
 			if errors.Is(e, loginRequired) {
 				message = "login_required: Call login once privately. Use the card or show the private link and QR. Never poll. Retry only the original read once after authorization. Never replay writes."
@@ -64,7 +64,8 @@ func add[T any](s *mcp.Server, name, description string, read bool, f func(conte
 			}
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}, nil, nil
 		}
-		return cardResult(name, out)
+		card, structured, e := cardResult(name, out)
+		return card, structured, e
 	})
 }
 

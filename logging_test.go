@@ -1,0 +1,145 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestLogCodes(t *testing.T) {
+	if errorCode(errors.New("sensitive-demo")) != "internal_error" || commandName("sensitive-demo") != "unknown" || outcome(result{"status": "sensitive-demo"}) != "ok" {
+		t.Fatal("untrusted log field")
+	}
+	for err, expected := range map[error]string{
+		uncertain: "order_outcome_unknown", context.DeadlineExceeded: "timeout",
+		context.Canceled: "canceled", logoutUnverified: "logout_unverified", storage: "database_unavailable",
+	} {
+		if errorCode(err) != expected {
+			t.Fatal("incorrect error classification")
+		}
+	}
+	var buf bytes.Buffer
+	ctx := context.WithValue(context.Background(), requestLogKey{}, slog.New(slog.NewJSONHandler(&buf, nil)))
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	logOperation(canceled, "mcp.tool", "confirm_order", time.Now(), nil, uncertain)
+	logOperation(canceled, "cli.call", "search", time.Now(), nil, failed)
+	logOperation(ctx, "mcp.tool", "confirm_order", time.Now(), result{"status": "payment_unavailable", "order_id": "sensitive-demo"}, nil)
+	logOperation(ctx, "mcp.tool", "login", time.Now(), nil, errors.New("sensitive-demo"))
+	for _, code := range []string{"order_outcome_unknown", "canceled", "payment_unavailable", "internal_error"} {
+		if !strings.Contains(buf.String(), code) || strings.Contains(buf.String(), "sensitive-demo") {
+			t.Fatal("unsafe or missing outcome")
+		}
+	}
+}
+
+func TestGatewayLogs(t *testing.T) {
+	path, _ := filepath.Abs("fake.sh")
+	store := testVault(t, command{path, t.TempDir(), nil})
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+	h := handler(store, "private-demo")
+	call := func(key, tool, args string, want int) string {
+		body := `{"jsonrpc":"2.0","id":"private-demo","method":"tools/call","params":{"name":"` + tool + `","arguments":` + args + `}}`
+		req := httptest.NewRequest("POST", "/mcp?private-demo", strings.NewReader(body))
+		req.Header.Set("X-Request-ID", "private-demo")
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		id := w.Header().Get("X-Request-ID")
+		if w.Code != want || len(id) != 48 {
+			t.Fatal("missing server trace or unexpected response", w.Code)
+		}
+		return id
+	}
+	denied := call("other", "hotwords", "{}", 401)
+	success := call("private-demo", "hotwords", `{"city_id":1}`, 200)
+	rejected := call("private-demo", "confirm_order", `{"confirmed":false,"preview_id":"private-demo"}`, 200)
+	ctx := context.WithValue(context.Background(), requestLogKey{}, slog.New(slog.DiscardHandler))
+	if _, err := (command{"/nonexistent/fixture", t.TempDir(), nil}).Run(ctx, "private-demo"); err != failed {
+		t.Fatal("missing adapter")
+	}
+	if strings.Contains(buf.String(), "private-demo") || strings.Contains(buf.String(), "sample") {
+		t.Fatal("request or result leaked")
+	}
+	var events []string
+	for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if json.Unmarshal(line, &entry) != nil || entry["duration_ms"] == nil {
+			t.Fatal("invalid event")
+		}
+		id, _ := entry["trace_id"].(string)
+		switch id {
+		case denied:
+			if entry["status"] != float64(401) {
+				t.Fatal("missing rejection")
+			}
+		case success:
+			if entry["code"] != nil && entry["code"] != "ok" {
+				t.Fatal("unexpected tool failure")
+			}
+		case rejected:
+			if entry["msg"] == "mcp.tool" && entry["code"] != "invalid_arguments" {
+				t.Fatal("missing validation code")
+			}
+		default:
+			t.Fatal("trace propagation failed")
+		}
+		events = append(events, entry["msg"].(string))
+	}
+	if strings.Join(events, ",") != "http.request,cli.call,mcp.tool,http.request,mcp.tool,http.request" {
+		t.Fatal("missing events", events)
+	}
+}
+
+func TestListenAndHealth(t *testing.T) {
+	t.Setenv("LISTEN_ADDR", "")
+	if listenAddr() != ":8080" {
+		t.Fatal("changed default bind")
+	}
+	t.Setenv("LISTEN_ADDR", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", listenAddr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !listener.Addr().(*net.TCPAddr).IP.IsLoopback() {
+		t.Fatal("expected a loopback listener")
+	}
+	server := httptest.NewUnstartedServer(handler(&vault{}, "synthetic"))
+	server.Listener.Close()
+	server.Listener = listener
+	server.Start()
+	defer server.Close()
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{"GET", "/healthz", 204}, {"HEAD", "/healthz", 204}, {"POST", "/healthz", 405},
+		{"GET", "/healthz/mcp", 403}, {"POST", "/mcp", 401},
+	} {
+		req, _ := http.NewRequest(tc.method, server.URL+tc.path, nil)
+		res, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || len(data) != 0 || res.StatusCode != tc.status || res.Header.Get("Cache-Control") != "no-store" {
+			t.Fatal("unexpected probe response", tc.path, res.StatusCode)
+		}
+	}
+}

@@ -27,6 +27,7 @@ until [ "$(curl -s --max-time 2 -o /dev/null -w '%{http_code}' -X POST "$endpoin
  [ "$attempt" -lt 15 ] || exit 1
  sleep 1
 done
+[ "$(curl -sS --max-time 3 -o /dev/null -w "%{http_code}" "${endpoint%/mcp}/healthz")" = 204 ] || exit 1
 rpc(){
  curl -fsS --retry 5 --retry-connrefused --max-time 10 -H "Authorization: Bearer $API_KEY" -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' --data "$1" "$endpoint"
 }
