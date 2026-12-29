@@ -395,11 +395,7 @@
               !u.hash
               ? u.href
               : "";
-          return /(^|\.)(meituan\.com|dianping\.com|meituan\.net)$/.test(
-            u.hostname,
-          )
-            ? u.href
-            : "";
+          return u.href;
         } catch {
           return "";
         }
@@ -759,8 +755,6 @@
           "打开付款页",
           d.payment_url,
         );
-        if (!link && !image)
-          node(area, "p", "请先在美团核对实付金额，微信付款需另行确认。");
       }
       function render(v) {
         const d = v.structuredContent || {};

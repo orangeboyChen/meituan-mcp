@@ -10,8 +10,8 @@ import (
 )
 
 func TestAppSafety(t *testing.T) {
-	for _, bad := range []string{"javascript:alert(0)", "https://example.invalid", "https://meituan.com.example.invalid", "https://name@meituan.com", "https://meituan.com:1111", "https://meituan.com\\x", "https://meituan.com\n"} {
-		if businessLink(bad) {
+	for _, bad := range []string{"javascript:alert(0)", "https:///missing-host", "https://name@meituan.com", "https://meituan.com:1111", "https://meituan.com\\x", "https://meituan.com\n"} {
+		if httpsLink(bad) {
 			t.Fatal("unsafe link")
 		}
 	}
@@ -26,7 +26,7 @@ func TestAppSafety(t *testing.T) {
 	if _, _, e := cardResult("login", result{"authorization_url": "javascript:demo"}); e != failed {
 		t.Fatal("unsafe authorization")
 	}
-	unsafe := checkoutResult(reply{OrderID: "Demo", PayShortLink: "https://example.invalid", PayQRCodeImage: "https://p0.meituan.net/x?private=1"})
+	unsafe := checkoutResult(reply{OrderID: "Demo", PayShortLink: "https://name@example.invalid", PayQRCodeImage: "https://p0.meituan.net/x?private=1"})
 	_, _, _ = cardResult("confirm_order", unsafe)
 	if unsafe["status"] != "payment_unavailable" || unsafe["payment_url"] != nil || unsafe["payment_qr_image"] != nil {
 		t.Fatal("untrusted checkout data")
@@ -86,7 +86,7 @@ func TestCheckoutRoutes(t *testing.T) {
 			t.Fatal("missing payment route warning")
 		}
 	}
-	for _, input := range []reply{{PaymentCode: "synthetic"}, {PayShortLink: "https://demo.meituan.com/payment"}, {PayQRCodeImage: "https://p0.meituan.net/demo.png"}} {
+	for _, input := range []reply{{PaymentCode: "synthetic"}, {PayShortLink: "https://checkout.example.invalid/manual"}, {PayQRCodeImage: "https://p0.meituan.net/demo.png"}} {
 		if checkoutResult(input)["status"] != "unpaid" {
 			t.Fatal("valid checkout route rejected")
 		}

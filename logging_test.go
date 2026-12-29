@@ -158,7 +158,7 @@ func TestChallengeDiagnostics(t *testing.T) {
 		{reply{Type: "sensitive-demo", URL: "sensitive-demo"}, nil, "unexpected_type"},
 		{reply{Type: "auth_link"}, nil, "missing_link"},
 		{reply{Type: "auth_link", URL: "http://example.invalid/sensitive-demo"}, nil, "invalid_link"},
-		{reply{Type: "auth_link", URL: "https://demo.meituan.com/sensitive-demo"}, nil, "awaiting"},
+		{reply{Type: "auth_link", URL: "https://auth.example.invalid/sensitive-demo"}, nil, "awaiting"},
 	} {
 		buf.Reset()
 		if challengeOutcome(ctx, tc.value, tc.err) != tc.want || strings.Contains(buf.String(), "sensitive-demo") || !strings.Contains(buf.String(), tc.want) {
@@ -176,7 +176,6 @@ func TestChallengeRejectionReasons(t *testing.T) {
 		{"https://example.invalid/\\private-demo", "parse"},
 		{"https://private-demo@example.invalid", "userinfo"},
 		{"https://example.invalid:8443/private-demo", "port"},
-		{"https://private-demo.invalid/?demo=1", "host"},
 	} {
 		var buf bytes.Buffer
 		ctx := context.WithValue(context.Background(), requestLogKey{}, slog.New(slog.NewJSONHandler(&buf, nil)))

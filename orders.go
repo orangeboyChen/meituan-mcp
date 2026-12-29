@@ -161,9 +161,9 @@ func checkoutResult(v reply) result {
 	out := result{"status": "unpaid", "order_id": v.OrderID, "notice": "Check amount and terms in the payment page. No payment was made. Do not retry."}
 	if strings.TrimSpace(v.PaymentCode) != "" && len(v.PaymentCode) <= 65536 {
 		out["WeixinPay-Required"] = v.PaymentCode
-		out["notice"] = "WeixinPay-Required is a private payment challenge, not a receipt. Never display it. The final total is unavailable here. Never use the reference price. Only after independently verifying the final amount and obtaining separate explicit payment approval, pass its exact value as paymentCode to the independent WeChat MCP tool weixinpay_pay once. If the amount cannot be verified, do not call the payment tool. Check the order in Meituan. Never retry a charge."
+		out["notice"] = "WeixinPay-Required is the private paymentCode for weixinpay_pay on the independent WeChat MCP. Do not display it. Final amount unverified. Never retry a charge."
 	}
-	if businessLink(v.PayShortLink) {
+	if httpsLink(v.PayShortLink) {
 		out["payment_url"] = v.PayShortLink
 	}
 	if safePhoto(v.PayQRCodeImage) {

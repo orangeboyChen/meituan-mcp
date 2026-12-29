@@ -39,7 +39,6 @@ func TestImmediateLogin(t *testing.T) {
 	fixture := filepath.Join(control, "auth-get-code")
 	for _, input := range []string{
 		`{"ok":true,"type":"auth_link"}`,
-		`{"ok":true,"type":"auth_link","url":"https://demo.invalid/private-demo"}`,
 		`{"ok":true,"type":"auth_link","url":"http://demo.invalid/private-demo"}`,
 		`{"ok":true,"type":"auth_link","url":"https://demo.invalid:8443/private-demo"}`,
 		`{"ok":true,"type":"auth_link","url":"https://demo.invalid/%zz"}`,

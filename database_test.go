@@ -409,7 +409,7 @@ func TestOrderFailures(t *testing.T) {
 	if _, err := b.confirm(ctx, confirmation{"invalid", true}); err != consumed {
 		t.Fatal("unknown selection")
 	}
-	if businessLink("http://example.invalid") || businessLink("https://demo@example.invalid") {
+	if httpsLink("http://example.invalid") || httpsLink("https://demo@example.invalid") {
 		t.Fatal("unsafe URL")
 	}
 }

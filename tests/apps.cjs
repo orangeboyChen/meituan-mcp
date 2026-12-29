@@ -35,7 +35,7 @@ const preview = {
 const checkout = {
   status: "unpaid",
   order_id: "X",
-  payment_url: "https://demo.meituan.com/payment",
+  payment_url: "https://checkout.example.invalid/payment",
   payment_qr_image: "https://p0.meituan.net/demo/qr.png",
 };
 const pilot = async () => {
@@ -197,7 +197,7 @@ const pilot = async () => {
     assert.equal((await actions())[2].name, "open");
     await show("checkout", {
       ...checkout,
-      payment_url: "https://meituan.com.example.invalid",
+      payment_url: "https://example.invalid:8443",
       payment_qr_image: "https://p0.meituan.net/x?secret=demo",
     });
     await waitForText("订单号 X");
@@ -207,7 +207,7 @@ const pilot = async () => {
     await show("checkout", { order_id: "X", status: "payment_unavailable" });
     await waitForText("勿重复下单");
     await show("checkout", { order_id: "X", status: "unpaid", "WeixinPay-Required": "synthetic-only" });
-    await waitForText("微信付款需另行确认");
+    await waitForText("订单号 X");
     assert.equal(await frame.locator("button,img").count(), 0);
     assert.equal(await frame.getByText("synthetic-only").count(), 0);
     assert.equal((await actions()).length, 0);
@@ -245,7 +245,7 @@ const pilot = async () => {
       "account",
       { status: "awaiting", attempt_id: "test", expires: until },
       {
-        authorization_url: "https://demo.meituan.com/",
+        authorization_url: "https://auth.example.invalid/",
         qr_png_base64:
           "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
       },

@@ -108,7 +108,7 @@ var _ = Describe("Gateway", func() {
 			Expect(html.MIMEType).To(Equal(appType))
 			Expect(html.Meta).To(HaveKey("ui"))
 			Expect(html.Text).To(ContainSubstring("ui/initialize"))
-			Expect(html.Text).NotTo(ContainSubstring("demo.meituan.com"))
+			Expect(html.Text).NotTo(ContainSubstring("auth.example.invalid"))
 			Expect(html.Text).NotTo(ContainSubstring("__HASH__"))
 		}
 		call("bad", "tools/call", `{"name":"claim_coupons","arguments":{"confirmed":true}}`, 401)

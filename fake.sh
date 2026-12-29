@@ -16,7 +16,7 @@ case "$1" in
  echo '{"ok":true,"success":true,"isLastPage":false,"queryId":"Q","requestId":"R","page":1,"pageSize":10,"productList":[{"productId":"A","poiId":"B","productName":"Sample","poiName":"Demo","salePrice":12.50,"imageUrl":"https://p0.meituan.net/demo/sample.jpg"}]}' ;;
  hotword) echo '{"ok":true,"hotWords":["sample"]}' ;;
  auth-get-code) if [ -f "$HOME/a.json" ]; then echo '{"ok":true,"type":"token","ignored":"discarded"}'; exit 0; fi
- echo '{"ok":true,"ignored":"discarded","type":"auth_link","url":"https://demo.meituan.com/"}' ;;
+ echo '{"ok":true,"ignored":"discarded","type":"auth_link","url":"https://auth.example.invalid/"}' ;;
  auth-poll-token)
  while [ -f "${control:-$HOME}/hold" ]; do sleep 0.05; done
  if [ -f "$HOME/mock-pending" ]; then echo '{"ok":false,"error":"POLL_FAILED"}'; exit 1; fi
@@ -36,6 +36,6 @@ case "$1" in
  get-device-token) echo '{"ok":true,"device_token":"synthetic"}' ;;
  order)
  [ "$3" = A ] && [ "$5" = B ] && [ "$7" = 1 ] && [ "$9" = 2 ] && [ "${14}" = "--uuid" ] && [ "${15}" = synthetic ] || exit 1
- echo '{"ok":true,"success":true,"orderId":"X","useWxAIPay":false,"payShortLink":"https://demo.meituan.com/payment","payQrCodeImage":"https://p0.meituan.net/demo/qr.png"}' ;;
+ echo '{"ok":true,"success":true,"orderId":"X","useWxAIPay":false,"payShortLink":"https://checkout.example.invalid/payment","payQrCodeImage":"https://p0.meituan.net/demo/qr.png"}' ;;
  *) exit 2 ;;
 esac
