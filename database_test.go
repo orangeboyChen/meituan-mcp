@@ -306,12 +306,11 @@ func TestOrderFailures(t *testing.T) {
 	}
 	i := input{City: 1, Lat: new(float64), Lng: new(float64)}
 	item := product{ProductID: "A", PoiID: "B", ProductName: "Sample", PoiName: "Demo"}
-	t.Setenv("UNPAID_HANDOFF", "")
 	for _, test := range []struct {
 		cmd, body string
 		want      error
 	}{
-		{"check-wx-ai-pay", `{"ok":true,"useWxAIPay":true}`, unsupported},
+		{"check-wx-ai-pay", `{"ok":true}`, unsupported},
 		{"get-device-token", `{"ok":true}`, unsupported},
 		{"order", `{"ok":false,"error":"TIMEOUT"}`, uncertain},
 		{"order", `{"ok":true,"success":true,"orderId":"Z","useWxAIPay":true}`, uncertain},
@@ -342,7 +341,6 @@ func TestOrderFailures(t *testing.T) {
 		}
 		os.Remove(file)
 	}
-	t.Setenv("UNPAID_HANDOFF", "true")
 	for cmd, body := range map[string]string{
 		"check-wx-ai-pay": `{"ok":true,"useWxAIPay":true}`,
 		"order":           `{"ok":true,"success":true,"orderId":"Z","useWxAIPay":true,"WeixinPay-Required":"synthetic-challenge"}`,

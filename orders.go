@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -160,7 +159,7 @@ func (b *service) confirm(ctx context.Context, i confirmation) (result, error) {
 		return nil, uncertain
 	}
 	out := result{"status": "unpaid", "order_id": v.OrderID, "notice": "Check amount and terms in the payment page. No payment was made. Do not retry."}
-	if os.Getenv("UNPAID_HANDOFF") == "true" && strings.TrimSpace(v.PaymentCode) != "" && len(v.PaymentCode) <= 65536 {
+	if strings.TrimSpace(v.PaymentCode) != "" && len(v.PaymentCode) <= 65536 {
 		out["WeixinPay-Required"] = v.PaymentCode
 		out["notice"] = "WeixinPay-Required is a private payment challenge, not a receipt. Never display it. Only after verifying the final amount and obtaining separate explicit payment approval, pass its exact value as paymentCode to the independent WeChat MCP tool weixinpay_pay once. Otherwise use manual checkout. Never retry a charge."
 	}
@@ -177,7 +176,7 @@ func (b *service) confirm(ctx context.Context, i confirmation) (result, error) {
 // and carries no upstream idempotency guarantee.
 func (c command) submit(ctx context.Context, args []string) (reply, error) {
 	mode, e := c.Run(ctx, "check-wx-ai-pay")
-	if e != nil || mode.AIPay == nil || (*mode.AIPay && os.Getenv("UNPAID_HANDOFF") != "true") {
+	if e != nil || mode.AIPay == nil {
 		return reply{}, unsupported
 	}
 	device, e := c.Run(ctx, "get-device-token")
