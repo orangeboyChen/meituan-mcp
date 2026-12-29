@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -197,7 +198,9 @@ func handler(cli *vault, key string) http.Handler {
 	login := &loginSession{store: cli, cli: &stateRunner{runner: cli, gate: make(chan struct{}, 1)}, gate: make(chan struct{}, 1)}
 	s := mcp.NewServer(&mcp.Implementation{Name: "meituan-mcp", Version: "1.0.0"}, nil)
 	register(s, login)
-	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	server := func(*http.Request) *mcp.Server { return s }
+	h := mcp.NewStreamableHTTPHandler(server, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	stream := mcp.NewStreamableHTTPHandler(server, &mcp.StreamableHTTPOptions{Stateless: true})
 	expected := sha256.Sum256([]byte("Bearer " + key))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/mcp" || r.Header.Get("Origin") != "" {
@@ -214,6 +217,23 @@ func handler(cli *vault, key string) http.Handler {
 		if subtle.ConstantTimeCompare(expected[:], actual[:]) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		// Keep existing JSON responses for short calls. Only login needs
+		// a long-lived POST stream. The SDK still validates the complete envelope.
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		var envelope struct {
+			Method string
+			Params struct{ Name string }
+		}
+		if json.Unmarshal(data, &envelope) == nil && envelope.Method == "tools/call" && envelope.Params.Name == "login" {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(11 * time.Minute))
+			stream.ServeHTTP(privateResponse{w}, r)
 			return
 		}
 		h.ServeHTTP(privateResponse{w}, r)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -43,6 +44,16 @@ var _ = Describe("Gateway", func() {
 			if status != 200 {
 				return ""
 			}
+			if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+				scanner := bufio.NewScanner(res.Body)
+				for scanner.Scan() {
+					line := scanner.Text()
+					if strings.HasPrefix(line, "data:") && strings.Contains(line, `"id":`) {
+						return strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+					}
+				}
+				Fail("no final SSE result")
+			}
 			var body json.RawMessage
 			Expect(json.NewDecoder(res.Body).Decode(&body)).To(Succeed())
 			return string(body)
@@ -67,20 +78,22 @@ var _ = Describe("Gateway", func() {
 		for _, item := range listed.Result.Tools {
 			names = append(names, item.Name)
 		}
-		Expect(names).To(ConsistOf("check_login", "search_products", "hotwords", "claim_coupons", "prepare_order", "confirm_order"))
+		Expect(names).To(ConsistOf("login", "search_products", "hotwords", "claim_coupons", "prepare_order", "confirm_order"))
 		call("bad", "tools/call", `{"name":"claim_coupons","arguments":{"confirmed":true}}`, 401)
 		tool := func(key, name, args string) string {
 			return call(key, "tools/call", `{"name":"`+name+`","arguments":`+args+`}`, 200)
 		}
-		Expect(tool("client", "search_products", `{"keyword":"expired","lat":0,"lng":0,"city_id":1}`)).To(ContainSubstring("Call check_login"))
-		link := tool("client", "check_login", "{}")
+		Expect(tool("client", "search_products", `{"keyword":"expired","lat":0,"lng":0,"city_id":1}`)).To(ContainSubstring("Call login"))
+		link := tool("client", "login", "{}")
 		Expect(link).To(ContainSubstring("authorization_url"))
 		Expect(link).To(ContainSubstring("image/png"))
 		Expect(link).To(ContainSubstring("iVBOR"))
 		Expect(link).NotTo(ContainSubstring("discarded"))
 		Expect(call("client", "tools/list", "{}", 200)).NotTo(ContainSubstring("poll_login"))
-		Eventually(func() string { return tool("client", "check_login", "{}") }, 3*time.Second, 25*time.Millisecond).Should(ContainSubstring("authenticated"))
-		Expect(tool("client", "check_login", "{}")).To(ContainSubstring(`"completed":true`))
+		// The tokenless compatibility path returns immediately. Wait for the
+		// synthetic worker directly, then model one explicit user resumption.
+		Eventually(func() string { a, _ := store.account(context.Background()); return a.Phase }, 3*time.Second, 25*time.Millisecond).Should(Equal("authenticated"))
+		Expect(tool("client", "login", "{}")).To(ContainSubstring(`"completed":true`))
 		for name, args := range map[string]string{"search_products": `{"keyword":"sample","address":"Synthetic City"}`, "hotwords": `{"city_id":1}`} {
 			Expect(tool("client", name, args)).To(ContainSubstring("structuredContent"), name)
 		}
@@ -114,7 +127,7 @@ var _ = Describe("Gateway", func() {
 		Expect(claimed).To(ContainSubstring("one day"))
 		Expect(tool("client", "claim_coupons", `{"confirmed":true}`)).To(ContainSubstring(`"new_count":0`))
 		Expect(call("client", "tools/list", "{}", 200)).NotTo(ContainSubstring("start_login"))
-		Expect(tool("client", "check_login", "{}")).NotTo(ContainSubstring("discarded"))
+		Expect(tool("client", "login", "{}")).NotTo(ContainSubstring("discarded"))
 		var search struct {
 			Result struct{ StructuredContent struct{ Products []product } }
 		}

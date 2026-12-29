@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/skip2/go-qrcode"
 	"os"
 	"time"
 )
 
 type loginInput struct {
-	Action    string `json:"action,omitempty" jsonschema:"Default check. Use reauthorize or logout only on explicit user request with confirmed=true."`
+	Action    string `json:"action,omitempty" jsonschema:"Default login. Use reauthorize or logout only on explicit user request with confirmed=true."`
 	Confirmed bool   `json:"confirmed,omitempty"`
 }
 type loginSession struct {
@@ -24,10 +27,25 @@ type loginSession struct {
 func status(phase string) result {
 	return result{"status": phase, "completed": phase == "authenticated"}
 }
+
+type authorizationWait struct {
+	done       <-chan struct{}
+	generation string
+}
+
 func (l *loginSession) check(ctx context.Context, i loginInput) (result, error) {
+	return l.begin(ctx, i, nil)
+}
+func (l *loginSession) begin(ctx context.Context, i loginInput, wait *authorizationWait) (result, error) {
 	select {
 	case l.gate <- struct{}{}:
-		defer func() { <-l.gate }()
+		defer func() {
+			if wait != nil {
+				wait.done = l.done
+				wait.generation = l.generation
+			}
+			<-l.gate
+		}()
 	case <-ctx.Done():
 		return nil, failed
 	}
@@ -132,7 +150,7 @@ func (l *loginSession) check(ctx context.Context, i loginInput) (result, error) 
 }
 
 func (l *loginSession) awaiting(a Account) result {
-	return result{"status": "awaiting", "authorization_url": l.link, "expires": a.Deadline.UTC(), "check_after_seconds": 5, "completed": false}
+	return result{"status": "awaiting", "authorization_url": l.link, "expires": a.Deadline.UTC(), "completed": false}
 }
 func (l *loginSession) start(ctx context.Context, old Account) (result, error) {
 	c, e := l.store.home(Account{})
@@ -213,4 +231,60 @@ func (l *loginSession) finish(a Account, phase string, sealed []byte) result {
 		return status("failed")
 	}
 	return status(phase)
+}
+
+// Wait outside the gate so another request can resume or revoke this attempt.
+func (l *loginSession) login(ctx context.Context, req *mcp.CallToolRequest, i loginInput) (*mcp.CallToolResult, any, error) {
+	setup, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var wait authorizationWait
+	out, e := l.begin(setup, i, &wait)
+	if e != nil {
+		return nil, nil, e
+	}
+	link, ok := out["authorization_url"].(string)
+	if !ok {
+		return nil, out, nil
+	}
+	meta := mcp.Meta{"authorization_url": link, "expires": out["expires"]}
+	content := []mcp.Content{&mcp.TextContent{Text: "Scan or open privately: " + link}}
+	if png, err := qrcode.Encode(link, qrcode.Medium, -6); err == nil {
+		meta["qr_png_base64"] = base64.StdEncoding.EncodeToString(png)
+		content = append(content, &mcp.ImageContent{MIMEType: "image/png", Data: png})
+	}
+	token := req.Params.GetProgressToken()
+	// MCP forbids unsolicited progress without a client-provided token.
+	if token == nil {
+		return &mcp.CallToolResult{Content: content}, out, nil
+	}
+	notify := func(n float64, msg string, fields mcp.Meta) error {
+		return req.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{ProgressToken: token, Progress: n, Message: msg, Meta: fields})
+	}
+	if notify(1, "Scan the QR code or open this private link: "+link, meta) != nil {
+		return nil, nil, failed
+	}
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	for n := 2.0; ; n++ {
+		select {
+		case <-ctx.Done():
+			return nil, nil, failed
+		case <-wait.done:
+			a, err := l.store.account(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			if a.Generation != wait.generation && a.Phase != "expired" && a.Phase != "failed" {
+				return nil, status("expired"), nil
+			}
+			if a.Phase == "awaiting" {
+				return nil, status("failed"), nil
+			}
+			return nil, status(a.Phase), nil
+		case <-heartbeat.C:
+			if notify(n, "Waiting for authorization", nil) != nil {
+				return nil, nil, failed
+			}
+		}
+	}
 }

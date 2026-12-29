@@ -14,7 +14,6 @@ import (
 	"unicode"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/skip2/go-qrcode"
 )
 
 type input struct {
@@ -60,20 +59,10 @@ func add[T any](s *mcp.Server, name, description string, read bool, f func(conte
 			slog.Warn("tool failed", "tool", name, "code", e.Error())
 			message := e.Error()
 			if errors.Is(e, loginRequired) {
-				message = "login_required: Call check_login privately. On expired or failed use action=retry once. If already authenticated, retry the read once. Otherwise show both the QR image and link privately. Check every five seconds while awaiting. On failed or expired, use action=retry once. Retry only the original read once. Never replay writes or reuse consent."
+				message = "login_required: Call login once in a private channel. Display the private QR and link immediately when available. Never poll. After authentication retry only the original read once. Never repeat a write or reuse consent."
 
 			}
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}, nil, nil
-		}
-		if link, ok := out["authorization_url"].(string); ok {
-			png, err := qrcode.Encode(link, qrcode.Medium, -6)
-			if err != nil {
-				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "Open this authorization link privately: " + link}}}, out, nil
-			}
-			return &mcp.CallToolResult{Content: []mcp.Content{
-				&mcp.TextContent{Text: "Scan the QR code or open this private authorization link: " + link},
-				&mcp.ImageContent{MIMEType: "image/png", Data: png},
-			}}, out, nil
 		}
 		return nil, out, nil
 	})
@@ -91,7 +80,7 @@ func register(s *mcp.Server, session *loginSession) {
 		v, e := c.Run(ctx, "hotword", "--city-id", strconv.Itoa(i.City))
 		return result{"words": v.HotWords}, e
 	})
-	add(s, "check_login", "On login_required call privately. Check every 5 seconds while awaiting. After failed or expired use action=retry once. Use action=reauthorize or logout only with explicit confirmation. Show both QR and HTTPS link if authorization is required. Never log or forward the link.", false, session.check)
+	mcp.AddTool(s, &mcp.Tool{Name: "login", Description: "Call once privately on login_required. Request progress and display the QR and HTTPS link immediately. Wait for the final status. Never poll or log the link. If awaiting is returned without streaming, resume once after user authorization. Use retry after failure or expiry. Reauthorize and logout require explicit consent."}, session.login)
 	add(s, "claim_coupons", "Actually claims coupons. Require an explicit user request and confirmed=true. Never invoke during search or purchase.", false, func(ctx context.Context, i consent) (result, error) {
 		if !i.Confirmed {
 			return nil, invalid

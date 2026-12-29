@@ -14,9 +14,9 @@ With Go 1.26.2 or later and a POSIX shell, run in an isolated development enviro
     export CLI_COMMAND="$PWD/fake.sh"
     go run .
 
-Call check_login with {} against the synthetic server, then check again after one second. The shell fixture finishes authorization locally. Use ./smoke.sh to provision both disposable containers automatically.
+Call login once with {} and a progress token. The synthetic adapter completes locally. Use ./smoke.sh for a disposable container test.
 
-Connect a server-side Streamable HTTP client to http://127.0.0.1:8080/mcp with Authorization: Bearer followed by the generated key. Use POST with application/json and accept both application/json and text/event-stream. The endpoint is stateless and rejects browser Origins. For ChatGPT expose HTTPS through an external OAuth sidecar, validate grants there and replace the incoming authorization header with API_KEY. Block direct backend access. Client compatibility depends on the sidecar and client policy.
+Connect a server-side Streamable HTTP client to http://127.0.0.1:8080/mcp with Authorization: Bearer followed by the generated key. Use POST with application/json and accept both application/json and text/event-stream. Only login uses an SSE response. The endpoint is stateless and rejects browser Origins. For ChatGPT expose HTTPS through an external OAuth sidecar, validate grants there and replace the incoming authorization header with API_KEY. Block direct backend access. Client compatibility depends on the sidecar and client policy.
 
 ## Containers
 
@@ -47,7 +47,7 @@ CLI_COMMAND and CLI_STATE are absolute paths. CLI_ARGS is a JSON array of fixed 
 
 Use one gateway replica and a dedicated account database per installation. Supply DATABASE_URL via secret injection, using TLS with certificate verification outside isolated tests. Keep sidecar OAuth storage separate. GORM AutoMigrate creates mcp_accounts and mcp_intents at startup. Allow schema changes during startup. The service fails closed if storage cannot be opened.
 
-Generate STATE_KEY once with openssl rand -base64 32. Store it independently of database backups and keep it stable across restarts. Losing it requires a new authorization and makes old encrypted previews unusable. CLI_STATE_FILES names exactly two different relative files beneath HOME, device first and authorization second, separated by a comma. Use the paths expected by your adapter. The first JSON object must carry device_token directly or in an account object. The second must contain a nonempty session object. For a fresh installation sign in with check_login. When migrating, start with an empty scratch directory and authorize once. Existing local files are never automatically imported.
+Generate STATE_KEY once with openssl rand -base64 32. Store it independently of database backups and keep it stable across restarts. Losing it requires a new authorization and makes old encrypted previews unusable. CLI_STATE_FILES names exactly two different relative files beneath HOME, device first and authorization second, separated by a comma. Use the paths expected by your adapter. The first JSON object must carry device_token directly or in an account object. The second must contain a nonempty session object. For a fresh installation sign in with login. When migrating, start with an empty scratch directory and authorize once. Existing local files are never automatically imported.
 
 Each command gets a private 0700 directory with restored 0600 files. The database stores the pair together under AES-256-GCM with a random nonce and session generation as associated data. Temporary files are removed after use. Use a memory volume that vanishes on container shutdown. A generation change invalidates older selections and sessions. Command refreshes hold a GORM row lock. A background authorization worker uses its own empty directory and commits only if its generation is still current. A pending browser link lives only in memory. After a restart, retry an interrupted authorization. Protect the database and backups: correlation IDs, account generations, product/store IDs, order IDs, timestamps and quantities are operational metadata. Encrypted item details include user-supplied location. Define a retention policy for historical records without discarding unresolved deduplication evidence.
 
@@ -68,13 +68,13 @@ Search preserves productId, poiId, productName, poiName, distanceText, imageUrl 
 
 | Account tool | Action |
 | --- | --- |
-| check_login | Use {} when login is needed. Show the private HTTPS link and locally generated QR image together. The link remains usable if rendering fails. |
+| login | Use {} when login is needed. Show the private HTTPS link and locally generated QR image together. The link remains usable if rendering fails. |
 | claim_coupons | Actually claims coupons. Require an explicit request and confirmed=true. Return coupon names, discounts, thresholds, validity and claim status where supplied. Already-claimed results have zero new coupons. Never claim during search or purchase. |
 
 ### Sign-in lifecycle
 
-1. Call the requested tool directly. On login_required, call check_login privately. Never ask users to inspect their session. Recheck every five seconds only while awaiting, until the returned expiry. A single authorization worker has a ten-minute deadline. Status reads reuse the same link and never launch another poll worker. An adapter poll failure invalidates the link because the adapter may change its own authorization session.
-2. authenticated requires a usable credential pair and an accepted online check. The mini-program logged flag describes a separate session. The gateway verifies get-token and check-login again on subsequent checks. On failed or expired, explain the status and use action=retry once for a new link. Do not loop. Retry only reads once. Never replay consent, claims or orders.
+1. Call the requested tool directly. On login_required call login once privately. Set params._meta.progressToken on tools/call. The POST response uses text/event-stream. Display the first notifications/progress message immediately. Its params._meta contains authorization_url, expires and optional qr_png_base64. Render the image locally and show the link privately. Subsequent progress messages only keep the connection active. Wait for the JSON-RPC result with the same request ID. Never poll.
+2. The gateway waits on the worker completion signal for up to ten minutes. A cached session is verified online. Keep proxy buffering off and permit an eleven-minute stream. If the client omits the progress token, login immediately returns the link and QR as ordinary tool content. Resume once after user authorization. Disconnecting leaves the original authorization active until expiry. On failure or expiry use action=retry once. Retry reads only. Never replay writes.
 3. Use action=reauthorize or action=logout with confirmed=true only after an explicit request. Revocation clears database credentials before invoking logout in an isolated copy. A successful cache-clear flag and missing session on get-token verify local sign-out. An unverified logout leaves database access revoked. Upstream revocation across other devices is unverified.
 
 The operator adapter must support get-device-token, auth-get-code (type auth_link with an HTTPS url), auth-poll-token, get-token, check-login and logout. Validate the session using the adapter in isolation before production use. Never send credentials in tool arguments.
