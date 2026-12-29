@@ -143,3 +143,26 @@ func TestListenAndHealth(t *testing.T) {
 		}
 	}
 }
+
+func TestChallengeDiagnostics(t *testing.T) {
+	var buf bytes.Buffer
+	ctx := context.WithValue(context.Background(), requestLogKey{}, slog.New(slog.NewJSONHandler(&buf, nil)))
+	for _, tc := range []struct {
+		value reply
+		err   error
+		want  string
+	}{
+		{reply{}, failed, "command_failed"},
+		{reply{Type: "token"}, nil, "cached"},
+		{reply{}, nil, "unexpected_type"},
+		{reply{Type: "sensitive-demo", URL: "sensitive-demo"}, nil, "unexpected_type"},
+		{reply{Type: "auth_link"}, nil, "missing_link"},
+		{reply{Type: "auth_link", URL: "http://example.invalid/sensitive-demo"}, nil, "invalid_link"},
+		{reply{Type: "auth_link", URL: "https://demo.meituan.com/sensitive-demo"}, nil, "awaiting"},
+	} {
+		buf.Reset()
+		if challengeOutcome(ctx, tc.value, tc.err) != tc.want || strings.Contains(buf.String(), "sensitive-demo") || !strings.Contains(buf.String(), tc.want) {
+			t.Fatal("unsafe or incorrect login diagnostic")
+		}
+	}
+}

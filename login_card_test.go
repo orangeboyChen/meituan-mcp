@@ -23,14 +23,40 @@ func TestImmediateLogin(t *testing.T) {
 	srv := httptest.NewServer(handler(store, "client"))
 	defer srv.Close()
 	defer os.Remove(hold)
-	req, _ := http.NewRequest("POST", srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"login","arguments":{},"_meta":{"progressToken":"scan"}}}`))
-	req.Header.Set("Authorization", "Bearer client")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Content-Type", "application/json")
-	res, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
-	if err != nil {
-		t.Fatal(err)
+	client := &http.Client{Timeout: 3 * time.Second}
+	login := func() *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest("POST", srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"login","arguments":{},"_meta":{"progressToken":"scan"}}}`))
+		req.Header.Set("Authorization", "Bearer client")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Content-Type", "application/json")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+
 	}
+	fixture := filepath.Join(control, "auth-get-code")
+	if os.WriteFile(fixture, []byte(`{"ok":true,"type":"auth_link"}`), 0600) != nil {
+		t.Fatal("fixture setup")
+	}
+	rejected := login()
+	var previous struct {
+		Result struct {
+			Output struct{ Status string } `json:"structuredContent"`
+			Meta   json.RawMessage         `json:"_meta"`
+		}
+	}
+	err := json.NewDecoder(rejected.Body).Decode(&previous)
+	rejected.Body.Close()
+	if err != nil || previous.Result.Output.Status != "failed" || len(previous.Result.Meta) != 0 {
+		t.Fatal("missing URL should fail without private metadata")
+	}
+	if os.Remove(fixture) != nil {
+		t.Fatal("fixture cleanup")
+	}
+	res := login()
 	defer res.Body.Close()
 	if !strings.HasPrefix(res.Header.Get("Content-Type"), "application/json") || res.Header.Get("Cache-Control") != "no-store" {
 		t.Fatal("expected immediate private JSON response")

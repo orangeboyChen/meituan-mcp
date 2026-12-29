@@ -88,6 +88,11 @@ func (l *loginSession) check(ctx context.Context, i loginInput) (result, error) 
 		}
 		a = empty
 	case "", "check":
+		// A new login call can recover a failed attempt after an upgrade.
+		// Explicit status reads must never start a new authorization.
+		if i.Action == "" && a.Phase == "failed" {
+			return l.start(ctx, a)
+		}
 		if a.Phase == "failed" || a.Phase == "expired" {
 			return status(a.Phase), nil
 		}
@@ -145,6 +150,40 @@ func (l *loginSession) check(ctx context.Context, i loginInput) (result, error) 
 func (l *loginSession) awaiting(a Account) result {
 	return result{"attempt_id": attemptID(a.Generation), "status": "awaiting", "authorization_url": l.link, "expires": a.Deadline.UTC(), "completed": false}
 }
+
+// Bound both type and outcome before logging. The adapter controls every
+// response value, including error strings and unexpected type names.
+func challengeOutcome(ctx context.Context, v reply, err error) string {
+	kind := v.Type
+	switch kind {
+	case "auth_link", "token":
+	case "":
+		kind = "missing"
+	default:
+		kind = "unknown"
+	}
+	code := "awaiting"
+	switch {
+	case err != nil:
+		code = "command_failed"
+	case kind == "token":
+		code = "cached"
+	case kind != "auth_link":
+		code = "unexpected_type"
+	case v.URL == "":
+		code = "missing_link"
+	case !businessLink(v.URL):
+		code = "invalid_link"
+	}
+	logger := requestLog(ctx).With("type", kind, "has_link", v.URL != "")
+	if code == "cached" || code == "awaiting" {
+		logger.Info("login.challenge", "code", code)
+	} else {
+		logger.Warn("login.challenge", "code", code)
+	}
+	return code
+}
+
 func (l *loginSession) start(ctx context.Context, old Account) (result, error) {
 	c, e := l.store.home(Account{})
 	if e != nil {
@@ -163,12 +202,14 @@ func (l *loginSession) start(ctx context.Context, old Account) (result, error) {
 		return l.finish(ctx, a, "failed", nil), nil
 	}
 	v, e := c.Run(ctx, "auth-get-code")
-	if e == nil && v.Type == "token" {
+	switch challengeOutcome(ctx, v, e) {
+	case "cached":
 		bounded, cancel := context.WithDeadline(ctx, a.Deadline)
 		defer cancel()
 		return l.verify(bounded, c, a), nil
-	}
-	if e != nil || v.Type != "auth_link" || !businessLink(v.URL) {
+	case "awaiting":
+		// Transfer the temporary state to the background worker below.
+	default:
 		return l.finish(ctx, a, "failed", nil), nil
 	}
 	l.link, l.generation = v.URL, a.Generation

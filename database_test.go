@@ -227,13 +227,24 @@ func TestLoginTransitions(t *testing.T) {
 	}
 	set("auth-get-code", `{"ok":true,"type":"auth_link","url":"http://example.invalid"}`)
 	check("", "failed")
+	check("check", "failed")
+	for _, body := range []string{`{"ok":true,"type":"auth_link"}`, `{"ok":true,"type":"unexpected"}`} {
+		set("auth-get-code", body)
+		check("retry", "failed")
+	}
+	set("auth-get-code", "")
+	check("", "awaiting")
+	<-l.done
+	check("check", "authenticated")
+	check("logout", "signed_out")
+	set("auth-get-code", `{"ok":true,"type":"auth_link"}`)
 	check("", "failed")
 	set("auth-get-code", "")
 	for _, name := range []string{"auth-poll-token", "get-token", "check-login"} {
 		set(name, `{"ok":false,"error":"UNKNOWN"}`)
 		check("retry", "awaiting")
 		<-l.done
-		check("", "failed")
+		check("check", "failed")
 		set(name, "")
 	}
 	set("auth-poll-token", `{"ok":true}`)
