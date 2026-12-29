@@ -100,7 +100,10 @@ func cardResult(name string, out result) (*mcp.CallToolResult, any, error) {
 	res := &mcp.CallToolResult{}
 	switch name {
 	case "login":
-		text = fmt.Sprint("授权状态 · ", out["status"])
+		text = map[any]string{"authenticated": "已登录", "signed_out": "已退出", "failed": "授权失败", "expired": "二维码已过期"}[out["status"]]
+		if text == "" {
+			text = "请登录美团"
+		}
 		if link, ok := out["authorization_url"].(string); ok {
 			delete(out, "authorization_url")
 			if !businessLink(link) {

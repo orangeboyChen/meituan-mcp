@@ -138,6 +138,18 @@ const pilot = async () => {
       await frame.locator("main").waitFor();
     };
     const actions = () => page.evaluate(() => window.calls);
+    const clean = async () => {
+      assert.equal(await frame.locator("header span").count(), 0);
+      assert.deepEqual(
+        await frame
+          .locator("header")
+          .evaluate((el) => [
+            getComputedStyle(el).backgroundImage,
+            getComputedStyle(el).boxShadow,
+          ]),
+        ["none", "none"],
+      );
+    };
     const waitForText = (text) =>
       frame.getByText(text, { exact: false }).first().waitFor();
     const press = (name) => frame.getByRole("button", { name }).first().click();
@@ -149,6 +161,7 @@ const pilot = async () => {
       is_last_page: false,
     });
     await waitForText("¥9.50");
+    await clean();
     assert.ok(
       (await frame.locator("section").textContent()).includes(malicious),
     );
@@ -167,12 +180,13 @@ const pilot = async () => {
     await press(/选购/);
     await frame.getByRole("spinbutton").fill("2");
     await press(/查看预览/);
-    await waitForText("P");
+    await waitForText("核对订单");
     assert.deepEqual(await actions(), [
       { name: "prepare_order", arguments: { selection_id: "s", quantity: 2 } },
     ]);
     await press(/确认创建待付款订单/);
     await waitForText("订单号 X");
+    await clean();
     assert.deepEqual((await actions())[1], {
       name: "confirm_order",
       arguments: { preview_id: "P", confirmed: true },
@@ -187,6 +201,7 @@ const pilot = async () => {
       payment_qr_image: "https://p0.meituan.net/x?secret=demo",
     });
     await waitForText("订单号 X");
+    await clean();
     assert.equal(await frame.locator("button,img").count(), 0);
     await show("preview", { ...preview, expires: "2001-01-01T00:00:00Z" });
     await waitForText("预览已过期");
@@ -198,6 +213,25 @@ const pilot = async () => {
       ],
     });
     await waitForText("Discount");
+    assert.equal(await frame.locator("article.coupon").count(), 1);
+    await show("coupons", {
+      new_count: 2,
+      coupons: [
+        {
+          name: "Demo",
+          discount_info: "满 50 元减 8 元",
+          valid_period: "One day",
+        },
+        { name: "Demo two", discount_info: "满20减3" },
+      ],
+    });
+    await waitForText("满 50 元可用");
+    assert.equal(await frame.locator(".coupon .amount").count(), 2);
+    assert.equal(
+      await frame.locator(".coupon .amount strong").first().textContent(),
+      "¥8",
+    );
+    await clean();
     assert.deepEqual(await actions(), []);
     await show(
       "account",
@@ -208,7 +242,7 @@ const pilot = async () => {
           "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
       },
     );
-    await waitForText("等待扫码");
+    await waitForText("登录美团");
     assert.equal(await frame.locator("img").count(), 1);
     await press(/打开授权链接/);
     await waitForText("登录成功");

@@ -39,43 +39,34 @@
       }
       main {
         background: var(--surface);
-        border-radius: 18px;
+        border-radius: 14px;
         border: 1px solid var(--line);
         overflow: hidden;
       }
-      header,
+      header {
+        padding: 18px 20px 0;
+      }
+      h2 {
+        font-size: 19px;
+        line-height: 1.4;
+        font-weight: 650;
+      }
       .row,
       footer,
       .actions {
         display: flex;
         align-items: center;
-        gap: 12px;
-      }
-      header,
-      footer {
-        justify-content: space-between;
-        padding: 15px 19px;
-      }
-      header {
-        background: linear-gradient(115deg, #ffce2e, #ffe789);
-        color: #2e2411;
       }
       footer {
         border-top: 1px solid var(--line);
-        flex-wrap: wrap;
-      }
-      h2 {
-        font-size: 18px;
-        letter-spacing: 0.02em;
-      }
-      header span {
-        font-size: 13px;
-        font-weight: 600;
+        justify-content: space-between;
+        padding: 10px 20px;
+        gap: 12px;
       }
       h3 {
         font-size: 16px;
         line-height: 1.45;
-        margin: 4px 0 6px;
+        margin: 0 0 3px;
       }
       p,
       small,
@@ -120,12 +111,12 @@
         background: #fff0ee;
       }
       section {
-        padding: 18px 19px;
+        padding: 14px 20px 20px;
       }
       .row {
-        align-items: flex-start;
+        gap: 14px;
         border-bottom: 1px solid var(--line);
-        padding: 16px 0;
+        padding: 17px 0;
       }
       .row:first-child {
         padding-top: 0;
@@ -180,15 +171,89 @@
       .center .actions {
         justify-content: center;
       }
-      .center h3 {
-        margin: 12px 0 4px;
+      .row .copy h3 {
+        margin: 2px 0 9px;
+      }
+      .merchant {
+        display: flex;
+        gap: 9px;
+        flex-wrap: wrap;
+        align-items: baseline;
+      }
+      .merchant small {
+        font-variant-numeric: tabular-nums;
+      }
+      .center .actions {
+        margin-top: 16px;
+      }
+      .center .qr + p {
+        margin-top: 6px;
       }
       .coupon {
-        padding: 14px;
-        margin: 0 0 10px;
-        border: 1px solid var(--line);
-        border-left: 5px solid #ffc200;
-        border-radius: 10px;
+        display: grid;
+        grid-template-columns: minmax(86px, 29%) 1fr;
+        align-items: stretch;
+        border: 1px solid light-dark(#f1dcc0, #5c4532);
+        background: light-dark(#fffcf6, #2b2824);
+        border-radius: 12px;
+        overflow: hidden;
+      }
+      .coupon + .coupon {
+        margin-top: 12px;
+      }
+      .amount {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 12px 4px 14px;
+        background: light-dark(#fff1d8, #422e1b);
+        color: var(--orange);
+        border-right: 1px dashed light-dark(#e6bb84, #98754e);
+      }
+      .amount strong {
+        font-size: 30px;
+        font-weight: 700;
+        line-height: 1.2;
+        font-variant-numeric: tabular-nums;
+      }
+      .amount small {
+        color: inherit;
+        font-size: 12px;
+        margin-top: 3px;
+      }
+      .coupon-info {
+        align-self: center;
+        padding: 16px 14px;
+        min-width: 0;
+      }
+      .coupon-info h3 {
+        margin: 0 0 5px;
+      }
+      .coupon.full {
+        grid-template-columns: 1fr;
+      }
+      .coupon-info .price {
+        display: block;
+        font-size: 17px;
+        margin: 2px 0 4px;
+      }
+      .checkout .qr {
+        margin: 10px auto 0;
+      }
+      .checkout .actions {
+        justify-content: center;
+      }
+      .checkout h3 {
+        font-size: 14px;
+        font-weight: 500;
+        color: var(--muted);
+      }
+      .actions:empty {
+        display: none;
+      }
+      .actions .primary:only-child {
+        flex: 1;
       }
       dt {
         color: var(--muted);
@@ -202,10 +267,10 @@
       dl {
         display: grid;
         grid-template-columns: auto 1fr;
-        gap: 9px 16px;
-        margin: 16px 0;
+        gap: 8px 16px;
+        margin: 14px 0 12px;
         padding: 14px 0;
-        border-block: 1px dashed var(--line);
+        border-block: 1px solid var(--line);
       }
       input {
         width: 74px;
@@ -218,9 +283,7 @@
       .alert:empty {
         display: none;
       }
-      .notice {
-        margin-top: 10px;
-      }
+
       main[aria-busy="true"] button {
         opacity: 0.6;
         pointer-events: none;
@@ -247,7 +310,6 @@
     <main>
       <header>
         <h2>美团</h2>
-        <span></span>
       </header>
       <section>正在连接…</section>
       <p class="alert" role="status" aria-live="polite"></p>
@@ -256,7 +318,6 @@
       "use strict";
       const card = document.querySelector("main"),
         title = document.querySelector("h2"),
-        tag = document.querySelector("header span"),
         area = document.querySelector("section"),
         alertBox = document.querySelector(".alert");
       const initial = document.body.dataset.view;
@@ -361,12 +422,11 @@
           "primary",
         );
       }
-      function reset(label, subtitle = "") {
+      function reset(label) {
         clearTimeout(timer);
         clearTimeout(expiresTimer);
         epoch++;
         title.textContent = label;
-        tag.textContent = subtitle;
         area.replaceChildren();
         area.className = "";
         card.querySelector("footer")?.remove();
@@ -430,16 +490,7 @@
       }
       function account(d, meta = {}) {
         const phase = d.status;
-        reset(
-          "美团账号",
-          {
-            authenticated: "已登录",
-            awaiting: "等待扫码",
-            failed: "授权失败",
-            expired: "已过期",
-            signed_out: "已退出",
-          }[phase] || "请重试",
-        );
+        reset(phase === "awaiting" ? "登录美团" : "美团账号");
         area.className = "center";
         const actions = () => node(area, "div", undefined, "actions");
         const login = (action) =>
@@ -467,8 +518,7 @@
               "qr",
             );
           }
-          node(area, "h3", "扫码或打开链接，任选一种");
-          node(area, "p", clock(d.expires) + " 前有效，请勿转发");
+          node(area, "p", "有效至 " + clock(d.expires));
           const controls = actions();
           openButton(controls, "打开授权链接", meta.authorization_url);
           expiresTimer = setTimeout(
@@ -504,7 +554,6 @@
           if (d.attempt_id) schedule();
         } else if (phase === "authenticated") {
           node(area, "h3", "登录成功");
-          node(area, "p", "可以继续查看附近团购了。");
           ask(area, "退出登录", "确认退出", () => login("logout"));
           ask(area, "切换账号", "确认重新授权", () => login("reauthorize"));
         } else {
@@ -529,17 +578,17 @@
       function offers(d, params) {
         const list = Array.isArray(d.products) ? d.products : [];
         const page = Number(d.page) || 1;
-        reset("附近团购", "第 " + page + " 页");
+        reset("附近团购");
         if (!list.length) node(area, "p", "本页没有符合条件的团购。");
         for (const p of list) {
           const row = node(area, "article", undefined, "row");
           picture(row, safe(p.imageUrl, true), "商品图", "photo");
           const info = node(row, "div", undefined, "copy");
-          node(
-            info,
-            "p",
-            [p.poiName, p.distanceText].filter(Boolean).join(" · "),
-          );
+          if (p.poiName || p.distanceText) {
+            const shop = node(info, "div", undefined, "merchant");
+            if (p.poiName) node(shop, "p", p.poiName);
+            if (p.distanceText) node(shop, "small", p.distanceText);
+          }
           node(info, "h3", p.productName || "团购商品");
           const controls = node(info, "div", undefined, "split");
           node(controls, "span", money(p.salePrice), "price");
@@ -551,14 +600,9 @@
               "primary",
             );
         }
-        if (list.length)
-          node(area, "p", "每份展示价仅供参考，请以付款页为准。", "notice");
+        if (!list.length || (d.is_last_page !== false && page === 1)) return;
         const foot = node(card, "footer");
-        node(
-          foot,
-          "small",
-          d.is_last_page ? "已到最后一页" : "共 " + list.length + " 项",
-        );
+        node(foot, "small", "第 " + page + " 页");
         if (
           d.is_last_page === false &&
           d.query_id &&
@@ -606,20 +650,49 @@
         button(controls, "返回", back);
       }
       function coupons(d) {
+        const already = d.status === "already_claimed";
         reset(
-          d.status === "already_claimed" ? "今天已领过" : "优惠券",
-          "本次新领 " + (d.new_count || 0) + " 张",
+          already
+            ? "今天已领过"
+            : d.new_count
+              ? "已领 " + d.new_count + " 张优惠券"
+              : "优惠券",
         );
-        if (!d.coupons?.length) node(area, "p", "暂无可展示的券明细。");
+        if (!d.coupons?.length) {
+          if (!already)
+            node(
+              area,
+              "p",
+              d.new_count ? "券明细请在美团 App 查看。" : "暂无可领的券",
+            );
+          return;
+        }
         for (const c of d.coupons || []) {
-          const ticket = node(area, "article", undefined, "coupon");
-          node(ticket, "h3", c.name || "优惠券");
-          node(ticket, "strong", c.discount_info || "优惠以券面为准", "price");
-          node(ticket, "p", c.valid_period || "请在美团 App 核对有效期");
+          const offer = String(c.discount_info || "").trim();
+          const match =
+            /^满[¥￥]?(\d+(?:\.\d{1,2})?)元?减[¥￥]?(\d+(?:\.\d{1,2})?)元?$/.exec(
+              offer.replace(/\s/g, ""),
+            );
+          const ticket = node(
+            area,
+            "article",
+            undefined,
+            match ? "coupon" : "coupon full",
+          );
+          if (match) {
+            const face = node(ticket, "div", undefined, "amount");
+            node(face, "strong", "¥" + match[2]);
+            node(face, "small", "满 " + match[1] + " 元可用");
+          }
+          const info = node(ticket, "div", undefined, "coupon-info");
+          if (c.name) node(info, "h3", c.name);
+          if (!match && offer) node(info, "strong", offer, "price");
+          if (c.valid_period) node(info, "p", c.valid_period);
+          if (!info.childNodes.length && !match) ticket.remove();
         }
       }
       function preview(d, back) {
-        reset("核对订单", "待确认");
+        reset("核对订单");
         node(area, "h3", d.product_name);
         node(area, "p", d.poi_name);
         const lines = node(area, "dl");
@@ -627,16 +700,11 @@
           ["参考单价", money(d.reference_price_cny)],
           ["数量", d.quantity + " 份"],
           ["确认截止", clock(d.expires)],
-          ["预览编号", d.preview_id],
         ]) {
           node(lines, "dt", label);
           node(lines, "dd", value);
         }
-        node(
-          area,
-          "p",
-          "团购展示价仅供参考，最终价格和条款请在支付页核实。确认只创建待付款订单，不会扣款或自动领券。",
-        );
+        node(area, "p", "实际金额以付款页为准，创建订单不会扣款。");
         const bar = node(area, "div", undefined, "actions");
         const submit = button(
           bar,
@@ -659,8 +727,7 @@
         const end = Date.parse(d.expires);
         function expire() {
           submit.disabled = true;
-          tag.textContent = "预览已过期";
-          alertBox.textContent = "请重新选择商品。";
+          alertBox.textContent = "预览已过期，请重新选择商品。";
         }
         if (!Number.isFinite(end) || end <= Date.now()) expire();
         else
@@ -668,24 +735,24 @@
         if (back) button(bar, "取消", back);
       }
       function checkout(d) {
-        reset("待付款订单", "尚未支付");
+        reset("待付款订单");
+        area.className = "checkout";
         if (d.status !== "unpaid" || !d.order_id) {
           node(area, "p", "请在美团 App 的订单列表核实结果，不要重复提交。");
           return;
         }
         node(area, "h3", "订单号 " + d.order_id);
-        node(area, "p", "请在付款页核实最终金额与使用条件。请自行付款。");
         const image = safe(d.payment_qr_image, true);
         if (image) {
           picture(area, image, "支付二维码", "qr");
-          node(area, "p", "请用美团 App 扫码。");
         }
         openButton(
           node(area, "div", undefined, "actions"),
           "打开付款页",
           d.payment_url,
         );
-        node(area, "p", "也可在美团 App 订单列表里完成支付。", "notice");
+        if (!safe(d.payment_url) && !image)
+          node(area, "p", "请在美团 App 的订单列表里付款。");
       }
       function render(v) {
         const d = v.structuredContent || {};
