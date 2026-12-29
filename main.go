@@ -27,27 +27,33 @@ type command struct {
 	args        []string
 }
 type reply struct {
-	OK, Success *bool
-	Error       string
-	Cached      bool
-	Code        json.Number
-	City        json.Number `json:"cityId"`
-	Lat         json.Number
-	Lng         json.Number
-	ProductList []product
-	Last        *bool  `json:"isLastPage"`
-	QueryID     string `json:"queryId"`
-	RequestID   string `json:"requestId"`
-	Page        int    `json:"page"`
-	PageSize    int    `json:"pageSize"`
-	HotWords    []string
-	Logged      *bool
-	Type, URL   string
-	CouponCount *int `json:"coupon_count"`
-	Quote       *quote
-	OrderID     string
+	OK, Success    *bool
+	Error          string
+	Cached         bool
+	Code           json.Number
+	City           json.Number `json:"cityId"`
+	Lat            json.Number
+	Lng            json.Number
+	ProductList    []product
+	Last           *bool  `json:"isLastPage"`
+	QueryID        string `json:"queryId"`
+	RequestID      string `json:"requestId"`
+	Page           int    `json:"page"`
+	PageSize       int    `json:"pageSize"`
+	HotWords       []string
+	Logged         *bool
+	Type, URL      string
+	CouponCount    *int `json:"coupon_count"`
+	Coupons        []coupon
+	Cleared        bool   `json:"cli_cache_cleared"`
+	Device         string `json:"device_token"`
+	AIPay          *bool  `json:"useWxAIPay"`
+	PayShortLink   string `json:"payShortLink"`
+	PayQRCodeImage string `json:"payQrCodeImage"`
+	OrderID        string
 }
 type product struct {
+	Selection    string      `json:"selection_id,omitempty"`
 	ProductID    string      `json:"productId"`
 	PoiID        string      `json:"poiId"`
 	ProductName  string      `json:"productName"`
@@ -84,16 +90,9 @@ func (v reply) accepted(name string) bool {
 	}
 }
 
-type quote struct {
-	Binding                                                                      string
-	Quantity                                                                     int
-	CityID                                                                       int
-	ProductID, PoiID, ProductName, PoiName, Total, Currency, Validity, Reference string
-}
-
 var authorizationPending = errors.New("authorization_pending")
 var loginRequired = errors.New("login_required")
-var unsupported = errors.New("orders_unsupported")
+var unsupported = errors.New("unpaid_order_unavailable")
 var failed = errors.New("cli_failure")
 var invalid = errors.New("invalid_arguments")
 
@@ -168,7 +167,7 @@ func (c command) Run(ctx context.Context, args ...string) (reply, error) {
 	if problem != nil || ctx.Err() != nil || json.Unmarshal(data, &v) != nil {
 		return reply{}, failed
 	}
-	if args[0] == "quote" && (v.Error == "UNKNOWN_COMMAND" || v.Error == "UNSUPPORTED") {
+	if args[0] == "order" && (v.Error == "UNKNOWN_COMMAND" || v.Error == "UNSUPPORTED") {
 		return reply{}, unsupported
 	}
 	if args[0] == "auth-poll-token" && v.Error == "POLL_FAILED" {
@@ -194,8 +193,8 @@ func (w privateResponse) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 func (w privateResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-func handler(cli runner, key string) http.Handler {
-	login := &loginSession{cli: &stateRunner{runner: cli, gate: make(chan struct{}, 1)}, gate: make(chan struct{}, 1)}
+func handler(cli *vault, key string) http.Handler {
+	login := &loginSession{store: cli, cli: &stateRunner{runner: cli, gate: make(chan struct{}, 1)}, gate: make(chan struct{}, 1)}
 	s := mcp.NewServer(&mcp.Implementation{Name: "meituan-mcp", Version: "1.0.0"}, nil)
 	register(s, login)
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
@@ -229,7 +228,13 @@ func run() error {
 	if raw := os.Getenv("CLI_ARGS"); raw != "" && json.Unmarshal([]byte(raw), &a) != nil {
 		return invalid
 	}
-	return (&http.Server{Addr: ":8080", Handler: handler(command{p, d, a}, key), ReadTimeout: 10 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second}).ListenAndServe()
+	store, e := newVault(command{p, d, a})
+	if e != nil {
+		return e
+	}
+	pool, _ := store.DB.DB()
+	defer pool.Close()
+	return (&http.Server{Addr: ":8080", Handler: handler(store, key), ReadTimeout: 10 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second}).ListenAndServe()
 }
 func main() {
 	if run() != nil {

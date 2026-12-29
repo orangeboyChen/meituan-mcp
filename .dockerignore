@@ -1,6 +1,9 @@
 *
 !main.go
 !tools.go
+!database.go
+!session.go
+!orders.go
 !exit_linux.go
 !go.mod
 !go.sum

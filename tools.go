@@ -2,15 +2,14 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+
 	"errors"
 	"log/slog"
-	"net/url"
+
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
+
 	"time"
 	"unicode"
 
@@ -36,24 +35,16 @@ type city struct {
 type consent struct {
 	Confirmed bool `json:"confirmed"`
 }
-type purchase struct {
-	Product  string `json:"product_id"`
-	Store    string `json:"poi_id"`
-	City     int    `json:"city_id"`
-	Quantity int    `json:"quantity"`
-}
-type confirmation struct {
-	ID        string `json:"preview_id"`
-	Confirmed bool   `json:"confirmed"`
-}
-type pending struct {
-	args    []string
-	expires time.Time
-}
 type service struct {
 	runner
-	mu       sync.Mutex
-	previews map[string]pending
+	db *database
+}
+type coupon struct {
+	Name      string `json:"name"`
+	Discount  string `json:"discount_info"`
+	Period    string `json:"valid_period"`
+	Threshold int    `json:"priceLimit"`
+	Value     int    `json:"couponValue"`
 }
 type result = map[string]any
 
@@ -69,7 +60,7 @@ func add[T any](s *mcp.Server, name, description string, read bool, f func(conte
 			slog.Warn("tool failed", "tool", name, "code", e.Error())
 			message := e.Error()
 			if errors.Is(e, loginRequired) {
-				message = "login_required: Call check_login with {} now in a private channel without asking for login status. If already authenticated, retry the read once. Otherwise show both the QR image and link privately. After the user authorizes, call check_login once. Retry only the original read once. Never replay writes or reuse consent."
+				message = "login_required: Call check_login privately. On expired or failed use action=retry once. If already authenticated, retry the read once. Otherwise show both the QR image and link privately. Check every five seconds while awaiting. On failed or expired, use action=retry once. Retry only the original read once. Never replay writes or reuse consent."
 
 			}
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}, nil, nil
@@ -77,7 +68,7 @@ func add[T any](s *mcp.Server, name, description string, read bool, f func(conte
 		if link, ok := out["authorization_url"].(string); ok {
 			png, err := qrcode.Encode(link, qrcode.Medium, -6)
 			if err != nil {
-				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "authorization_link_invalid"}}}, nil, nil
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "Open this authorization link privately: " + link}}}, out, nil
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{
 				&mcp.TextContent{Text: "Scan the QR code or open this private authorization link: " + link},
@@ -88,54 +79,10 @@ func add[T any](s *mcp.Server, name, description string, read bool, f func(conte
 	})
 }
 
-type loginSession struct {
-	cli     runner
-	gate    chan struct{}
-	link    string
-	expires time.Time
-}
-
-func (l *loginSession) check(ctx context.Context, _ struct{}) (result, error) {
-	select {
-	case l.gate <- struct{}{}:
-		defer func() { <-l.gate }()
-	case <-ctx.Done():
-		return nil, failed
-	}
-	if l.link != "" && time.Now().Before(l.expires) {
-		_, err := l.cli.Run(ctx, "auth-poll-token")
-		if (errors.Is(err, authorizationPending) || errors.Is(err, loginRequired)) && time.Now().Before(l.expires) {
-			return result{"completed": false, "status": "authorization_required", "authorization_url": l.link}, nil
-		}
-		if err == nil {
-			l.link = ""
-			return result{"completed": true, "status": "logged_in"}, nil
-		}
-		if !errors.Is(err, loginRequired) && !errors.Is(err, authorizationPending) {
-			return nil, failed
-		}
-	}
-	l.link = ""
-	v, err := l.cli.Run(ctx, "auth-get-code")
-	if err != nil {
-		return nil, failed
-	}
-	if v.Type == "token" {
-		return result{"completed": true, "status": "logged_in"}, nil
-	}
-	u, err := url.Parse(v.URL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || v.Type != "auth_link" {
-		return nil, failed
-	}
-	l.link = v.URL
-	l.expires = time.Now().Add(2 * time.Minute)
-	return result{"completed": false, "status": "authorization_required", "authorization_url": l.link}, nil
-}
-
 func register(s *mcp.Server, session *loginSession) {
 	c := session.cli
 
-	b := &service{runner: c, previews: map[string]pending{}}
+	b := &service{runner: c, db: session.store.database}
 	add(s, "search_products", "Supply keyword and either city-qualified address alone or lat, lng and positive city_id together. Use only user-provided locations. For page > 1 reuse both query_id and request_id from the previous result and keep the same filters. Defaults: page 1, page_size 10, max_distance_km 8.", true, b.search)
 	add(s, "hotwords", "Get popular keywords for a positive city_id.", true, func(ctx context.Context, i city) (result, error) {
 		if i.City <= 0 {
@@ -144,7 +91,7 @@ func register(s *mcp.Server, session *loginSession) {
 		v, e := c.Run(ctx, "hotword", "--city-id", strconv.Itoa(i.City))
 		return result{"words": v.HotWords}, e
 	})
-	add(s, "check_login", "On login_required call once privately. Show both QR and HTTPS link if authorization is required. After the user authorizes, call this same tool once. Never loop, log or forward the link.", false, session.check)
+	add(s, "check_login", "On login_required call privately. Check every 5 seconds while awaiting. After failed or expired use action=retry once. Use action=reauthorize or logout only with explicit confirmation. Show both QR and HTTPS link if authorization is required. Never log or forward the link.", false, session.check)
 	add(s, "claim_coupons", "Actually claims coupons. Require an explicit user request and confirmed=true. Never invoke during search or purchase.", false, func(ctx context.Context, i consent) (result, error) {
 		if !i.Confirmed {
 			return nil, invalid
@@ -154,7 +101,7 @@ func register(s *mcp.Server, session *loginSession) {
 			return nil, e
 		}
 		if v.alreadyClaimed() {
-			return result{"status": "already_claimed", "new_count": 0}, nil
+			return result{"status": "already_claimed", "new_count": 0, "coupons": v.Coupons}, nil
 		}
 		if v.CouponCount == nil || *v.CouponCount < 0 {
 			return nil, failed
@@ -163,10 +110,10 @@ func register(s *mcp.Server, session *loginSession) {
 		if *v.CouponCount == 0 {
 			status = "none_available"
 		}
-		return result{"status": status, "new_count": *v.CouponCount}, nil
+		return result{"status": status, "new_count": *v.CouponCount, "coupons": v.Coupons}, nil
 	})
 
-	add(s, "prepare_order", "Fetch a binding quote or stop on orders_unsupported. Show all returned details including preview_id and expiry before requesting explicit confirmation.", true, b.prepare)
+	add(s, "prepare_order", "Use selection_id from search. Show reference price, item, store and quantity. This creates an unpaid order only after confirmation. Show all returned details including preview_id and expiry before requesting explicit confirmation.", false, b.prepare)
 	add(s, "confirm_order", "Submit once only after explicit user confirmation of this exact preview_id. Never pay or retry.", false, b.confirm)
 }
 func valid(s string) bool {
@@ -226,6 +173,11 @@ func (b *service) search(ctx context.Context, i input) (result, error) {
 	if i.MaxDistance != nil {
 		args = append(args, "--max-distance-km", strconv.FormatFloat(*i.MaxDistance, 'f', -1, 64))
 	}
+	a, e := b.db.account(ctx)
+	if e != nil {
+		return nil, e
+	}
+	ctx = context.WithValue(ctx, accountKey{}, a.Generation)
 	v, e := b.Run(ctx, args...)
 	if e != nil {
 		return nil, e
@@ -234,6 +186,9 @@ func (b *service) search(ctx context.Context, i input) (result, error) {
 		if strings.HasPrefix(p.SalePrice.String(), "-") {
 			v.ProductList[idx].SalePrice = ""
 		}
+	}
+	if e = b.bind(ctx, a, i, v); e != nil {
+		return nil, storage
 	}
 	out := result{"products": v.ProductList, "city_id": i.City, "currency": "CNY", "price_basis": "salePrice is the displayed group-buy price in yuan per offer, when available. Final payable amount is unverified."}
 	if v.Page > 0 {
@@ -255,57 +210,3 @@ func (b *service) search(ctx context.Context, i input) (result, error) {
 }
 
 var idPattern = regexp.MustCompile("^[a-zA-Z0-9_]{1,96}$")
-var amount = regexp.MustCompile("^(0|[1-9][0-9]{0,9})[.][0-9]{2}$")
-
-func (b *service) prepare(ctx context.Context, i purchase) (result, error) {
-	if !idPattern.MatchString(i.Product) || !idPattern.MatchString(i.Store) || i.City <= 0 || i.Quantity < 1 || i.Quantity > 99 {
-		return nil, invalid
-	}
-	args := []string{"--product-id", i.Product, "--poi-id", i.Store, "--city-id", strconv.Itoa(i.City), "--quantity", strconv.Itoa(i.Quantity)}
-	v, e := b.Run(ctx, append([]string{"quote"}, args...)...)
-	q := v.Quote
-	if e != nil {
-		return nil, e
-	}
-	if q == nil || q.Binding != "atomic_v1" || q.Quantity != i.Quantity || q.CityID != i.City || !idPattern.MatchString(q.Reference) {
-		return nil, unsupported
-	}
-	if q.ProductID != i.Product || q.PoiID != i.Store || !valid(q.ProductName) || !valid(q.PoiName) || !valid(q.Validity) || !amount.MatchString(q.Total) || q.Currency != "CNY" {
-		return nil, failed
-	}
-	id := hex.EncodeToString(secureID())
-	now := time.Now()
-	expires := now.Add(90 * time.Second)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for k, p := range b.previews {
-		if !now.Before(p.expires) {
-			delete(b.previews, k)
-		}
-	}
-	if len(b.previews) >= 256 {
-		return nil, errors.New("busy")
-	}
-	b.previews[id] = pending{append(args, "--reference", q.Reference, "--total", q.Total, "--idempotency-key", id), expires}
-	q.Reference = ""
-	return result{"preview_id": id, "expires": expires.UTC(), "quote": q, "selection": i}, nil
-}
-func secureID() []byte { var buf [24]byte; rand.Read(buf[:]); return buf[:] }
-func (b *service) confirm(ctx context.Context, i confirmation) (result, error) {
-	if !i.Confirmed {
-		return nil, invalid
-	}
-	b.mu.Lock()
-	p, ok := b.previews[i.ID]
-	delete(b.previews, i.ID)
-	b.mu.Unlock()
-	if !ok || !time.Now().Before(p.expires) {
-		return nil, errors.New("invalid_or_consumed_preview")
-	}
-	v, e := b.Run(ctx, append([]string{"order"}, p.args...)...)
-
-	if e != nil || !idPattern.MatchString(v.OrderID) {
-		return nil, errors.New("order_outcome_unknown: never retry, verify manually")
-	}
-	return result{"order_id": v.OrderID}, nil
-}

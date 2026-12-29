@@ -1,5 +1,10 @@
 #!/bin/sh
 set -eu
+if [ -n "${1:-}" ] && [ -d "$1" ]; then
+ control=$1
+ shift
+ if [ -f "$control/$1" ]; then cat "$control/$1"; exit 0; fi
+fi
 case "$1" in
  location-by-address) echo '{"ok":true,"cityId":1,"lat":0,"lng":0}' ;;
  search) if [ "$3" = "expired" ]; then echo '{"ok":false,"error":"NO_TOKEN"}'; exit 1; fi
@@ -10,19 +15,27 @@ case "$1" in
  fi
  echo '{"ok":true,"success":true,"isLastPage":false,"queryId":"Q","requestId":"R","page":1,"pageSize":10,"productList":[{"productId":"A","poiId":"B","productName":"Sample","poiName":"Demo","salePrice":12.50,"imageUrl":"https://example.invalid/sample"}]}' ;;
  hotword) echo '{"ok":true,"hotWords":["sample"]}' ;;
- auth-get-code) if [ -f "$HOME/mock-session" ]; then echo '{"ok":true,"type":"token","ignored":"discarded"}'; exit 0; fi
+ auth-get-code) if [ -f "$HOME/a.json" ]; then echo '{"ok":true,"type":"token","ignored":"discarded"}'; exit 0; fi
  echo '{"ok":true,"ignored":"discarded","type":"auth_link","url":"https://example.invalid/"}' ;;
  auth-poll-token)
+ while [ -f "${control:-$HOME}/hold" ]; do sleep 0.05; done
  if [ -f "$HOME/mock-pending" ]; then echo '{"ok":false,"error":"POLL_FAILED"}'; exit 1; fi
  if [ -f "$HOME/mock-error" ]; then exit 1; fi
- touch "$HOME/mock-session"; echo '{"ok":true,"ignored":"discarded"}' ;;
- issue) if [ -f "$HOME/mock-issued" ]; then echo '{"success":false,"code":1014,"cached":true,"coupon_count":1}'; exit 0; fi; touch "$HOME/mock-issued"
- echo '{"success":true,"coupon_count":1}' ;;
- quote)
- if [ -f "$HOME/mock-unsupported" ]; then echo '{"ok":false,"error":"UNKNOWN_COMMAND"}'; exit 1; fi
- echo '{"ok":true,"quote":{"binding":"atomic_v1","cityId":1,"quantity":'"${9}"',"productId":"A","poiId":"B","productName":"Sample","poiName":"Demo","total":"2.00","currency":"CNY","validity":"one day","reference":"R"}}' ;;
+ sleep 0.15
+ umask 077
+ echo '{"device_token":"synthetic"}' > "$HOME/a.json"
+ echo '{"session":"synthetic"}' > "$HOME/b.json"
+  echo '{"ok":true,"ignored":"discarded"}' ;;
+ check-login) echo '{"ok":true,"success":true,"logged":false}' ;;
+ get-token) if [ -f "$HOME/a.json" ]; then echo '{"ok":true}'; else echo '{"ok":false,"error":"NO_TOKEN"}'; fi ;;
+ logout) rm -f "$HOME/a.json" "$HOME/b.json"; echo '{"ok":true,"success":true,"cli_cache_cleared":true}' ;;
+ issue) if grep -q claimed "$HOME/b.json"; then echo '{"success":false,"code":1014,"cached":true,"coupon_count":1}'; exit 0; fi
+ echo '{"claimed":true}' > "$HOME/b.json"
+ echo '{"ok":true,"success":true,"coupon_count":1,"coupons":[{"name":"Demo","discount_info":"Sample discount","valid_period":"one day","priceLimit":500,"couponValue":100}]}' ;;
+ check-wx-ai-pay) echo '{"ok":true,"useWxAIPay":false}' ;;
+ get-device-token) echo '{"ok":true,"device_token":"synthetic"}' ;;
  order)
- [ "$2" = "--product-id" ] && [ "$3" = "A" ] && [ "$5" = "B" ] && [ "$7" = 1 ] && [ "$9" = 2 ] && [ "${11}" = R ] && [ "${13}" = 2.00 ] && [ "${15}" != "" ] || exit 1
- echo '{"ok":true,"orderId":"X"}' ;;
+ [ "$3" = A ] && [ "$5" = B ] && [ "$7" = 1 ] && [ "$9" = 2 ] && [ "${14}" = "--uuid" ] && [ "${15}" = synthetic ] || exit 1
+ echo '{"ok":true,"success":true,"orderId":"X","useWxAIPay":false,"payShortLink":"https://example.invalid/payment","payQrCodeImage":"https://example.invalid/image"}' ;;
  *) exit 2 ;;
 esac

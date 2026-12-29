@@ -8,8 +8,13 @@ With Go 1.26.2 or later and a POSIX shell, run in an isolated development enviro
 
     export API_KEY="$(openssl rand -hex 32)"
     export CLI_STATE="$(mktemp -d)"
+    export CLI_STATE_FILES=a.json,b.json
+    export STATE_KEY="$(openssl rand -base64 32)"
+    # Supply DATABASE_URL for an empty disposable PostgreSQL database.
     export CLI_COMMAND="$PWD/fake.sh"
     go run .
+
+Call check_login with {} against the synthetic server, then check again after one second. The shell fixture finishes authorization locally. Use ./smoke.sh to provision both disposable containers automatically.
 
 Connect a server-side Streamable HTTP client to http://127.0.0.1:8080/mcp with Authorization: Bearer followed by the generated key. Use POST with application/json and accept both application/json and text/event-stream. The endpoint is stateless and rejects browser Origins. For ChatGPT expose HTTPS through an external OAuth sidecar, validate grants there and replace the incoming authorization header with API_KEY. Block direct backend access. Client compatibility depends on the sidecar and client policy.
 
@@ -17,7 +22,7 @@ Connect a server-side Streamable HTTP client to http://127.0.0.1:8080/mcp with A
 
 Build with `docker build -t gateway .`. For a self-contained static Linux adapter matching the target architecture, mount an executable file and an existing dedicated state directory. Set ADAPTER and STATE_DIR to absolute host paths. Prepare the state directory with mode 0700 and owner 65532. Provide API_KEY through the environment.
 
-    docker run --rm --init -p 127.0.0.1:8080:8080 -e API_KEY \
+    docker run --rm --init -p 127.0.0.1:8080:8080 -e API_KEY -e DATABASE_URL -e STATE_KEY -e CLI_STATE_FILES \
       -e CLI_COMMAND=/adapter -e CLI_STATE=/state \
       -v "$ADAPTER:/adapter:ro" -v "$STATE_DIR:/state" gateway
 
@@ -33,14 +38,22 @@ For scripts, build a separate local image using this Dockerfile with gateway alr
 
 Build the example locally as gateway-runtime. Use a read-only mount for the adapter directory and a writable state volume.
 
-    docker run --rm --init -p 127.0.0.1:8080:8080 -e API_KEY \
+    docker run --rm --init -p 127.0.0.1:8080:8080 -e API_KEY -e DATABASE_URL -e STATE_KEY -e CLI_STATE_FILES \
       -v "$ADAPTER_DIR:/adapter:ro" -v "$STATE_DIR:/state" gateway-runtime
 
-CLI_COMMAND and CLI_STATE must be absolute. CLI_ARGS is a JSON array of fixed prefix arguments. The gateway passes HOME (CLI_STATE), PATH and LANG to the child. Supply authorization through an operator-controlled session under HOME. A CLI relying on platform-specific credential injection needs a compatible authorized adapter. Confirm persistence and concurrency safety before use. Use one replica with a persistent volume and Recreate updates. Keep each account isolated. Restart when switching accounts. Use a container init to reap orphaned grandchildren. The gateway creates a dedicated process group per invocation on Linux and macOS and terminates it before reaping the direct child. Adapters must keep helpers in that group. Restrict access to process arguments because search locations appear there.
+CLI_COMMAND and CLI_STATE are absolute paths. CLI_ARGS is a JSON array of fixed prefix arguments. The gateway passes a temporary HOME, PATH and LANG. Use an unprivileged user with write access to a dedicated memory-backed CLI_STATE. Install dependencies separately and keep the adapter read-only. Isolate process arguments and disable access logging of parameters, responses, QR codes and payment links.
+
+## PostgreSQL and account state
+
+Use one gateway replica and a dedicated account database per installation. Supply DATABASE_URL via secret injection, using TLS with certificate verification outside isolated tests. Keep sidecar OAuth storage separate. GORM AutoMigrate creates mcp_accounts and mcp_intents at startup. Allow schema changes during startup. The service fails closed if storage cannot be opened.
+
+Generate STATE_KEY once with openssl rand -base64 32. Store it independently of database backups and keep it stable across restarts. Losing it requires a new authorization and makes old encrypted previews unusable. CLI_STATE_FILES names exactly two different relative files beneath HOME, device first and authorization second, separated by a comma. Use the paths expected by your adapter. The first JSON object must carry device_token directly or in an account object. The second must contain a nonempty session object. For a fresh installation sign in with check_login. When migrating, start with an empty scratch directory and authorize once. Existing local files are never automatically imported.
+
+Each command gets a private 0700 directory with restored 0600 files. The database stores the pair together under AES-256-GCM with a random nonce and session generation as associated data. Temporary files are removed after use. Use a memory volume that vanishes on container shutdown. A generation change invalidates older selections and sessions. Command refreshes hold a GORM row lock. A background authorization worker uses its own empty directory and commits only if its generation is still current. A pending browser link lives only in memory. After a restart, retry an interrupted authorization. Protect the database and backups: correlation IDs, account generations, product/store IDs, order IDs, timestamps and quantities are operational metadata. Encrypted item details include user-supplied location. Define a retention policy for historical records without discarding unresolved deduplication evidence.
 
 ## Tools and adapter contract
 
-Each command returns a single JSON object, at most 1 MiB, within a shared 30-second timeout. Exit zero on handled responses including previously claimed coupons. Negative ok or success flags fail closed except for the explicit coupon cache case. The adapter must return safe display fields and keep diagnostics private. See the [public command guide](https://github.com/orangeboyChen/meituan-living-assistant/blob/main/SKILL.md) and synthetic examples in fake.sh.
+Each command returns a single JSON object, at most 1 MiB, within a 30-second foreground deadline except for the single background login worker. Exit zero on handled responses including previously claimed coupons. Negative ok or success flags fail closed except for the explicit coupon cache case. The adapter must return safe display fields and keep diagnostics private. See the [public command guide](https://github.com/orangeboyChen/meituan-living-assistant/blob/main/SKILL.md) and synthetic examples in fake.sh.
 
 API_KEY requires at least 32 characters. One Bearer key grants access to all six tools for the same account. Keep OAuth in the external sidecar. Disable request and response capture in proxies and clients. Require explicit user approval before claiming coupons or submitting an order. The client is responsible for collecting consent.
 
@@ -55,26 +68,33 @@ Search preserves productId, poiId, productName, poiName, distanceText, imageUrl 
 
 | Account tool | Action |
 | --- | --- |
-| check_login | Call with {} on login_required. auth-get-code returning ok=true and type=token means logged_in. A missing session returns type=auth_link. While pending, auth-poll-token runs once per follow-up. POLL_FAILED preserves the existing link until expiry. Other adapter failures return a generic error. Otherwise present both the QR image and HTTPS link privately. After authorization call this same tool once to complete sign-in. |
-| claim_coupons | Actually invokes issue. Require explicit user request and confirmed=true. success=true with coupon_count reports new_count. cached=true or code 1014 reports already_claimed with zero new coupons. No verified read-only listing exists. |
+| check_login | Use {} when login is needed. Show the private HTTPS link and locally generated QR image together. The link remains usable if rendering fails. |
+| claim_coupons | Actually claims coupons. Require an explicit request and confirmed=true. Return coupon names, discounts, thresholds, validity and claim status where supplied. Already-claimed results have zero new coupons. Never claim during search or purchase. |
 
-Invoke the requested business tool directly. On NO_TOKEN, RE_LOGIN or code 401 the gateway instructs the model to call check_login. A cached session returns completed=true. Otherwise show both the locally generated PNG QR code (MCP image content) and HTTPS link privately, wait for authorization and call check_login. Retry a read once after success. Never automatically repeat writes. The gateway serializes login requests for this account and reuses the pending link for up to two minutes in memory. The next check after expiry or restart asks the adapter for a cached session or fresh link. The adapter owns session persistence under CLI_STATE. Use one gateway per directory. All requests share a serialized command queue within the 30-second call budget because even a search may clear expired credentials. A pending authorization check can include an adapter-internal fallback. Do not loop or repeatedly request new links.
+### Sign-in lifecycle
 
-### Order confirmation
+1. Call the requested tool directly. On login_required, call check_login privately. Never ask users to inspect their session. Recheck every five seconds only while awaiting, until the returned expiry. A single authorization worker has a ten-minute deadline. Status reads reuse the same link and never launch another poll worker. An adapter poll failure invalidates the link because the adapter may change its own authorization session.
+2. authenticated requires a usable credential pair and an accepted online check. The mini-program logged flag describes a separate session. The gateway verifies get-token and check-login again on subsequent checks. On failed or expired, explain the status and use action=retry once for a new link. Do not loop. Retry only reads once. Never replay consent, claims or orders.
+3. Use action=reauthorize or action=logout with confirmed=true only after an explicit request. Revocation clears database credentials before invoking logout in an isolated copy. A successful cache-clear flag and missing session on get-token verify local sign-out. An unverified logout leaves database access revoked. Upstream revocation across other devices is unverified.
 
-Both order tools are always discoverable. A direct order command alone cannot provide a binding preview. Adapters lacking quote support should return ok=false with error UNKNOWN_COMMAND or UNSUPPORTED. The gateway returns orders_unsupported without submitting an order. Never substitute listing prices.
+The operator adapter must support get-device-token, auth-get-code (type auth_link with an HTTPS url), auth-poll-token, get-token, check-login and logout. Validate the session using the adapter in isolation before production use. Never send credentials in tool arguments.
 
-1. prepare_order invokes quote --product-id … --poi-id … --city-id … --quantity … (1–99). Return ok=true and quote containing binding=atomic_v1, cityId, quantity, productId, poiId, productName, poiName, total (two-decimal string), currency CNY, validity and an opaque reference bound to account, selection, quantity and terms. Show the full preview, expiry and preview_id to the user.
-2. Once the user explicitly confirms that exact preview, confirm_order accepts preview_id and confirmed=true. The gateway consumes the ID before invoking order with the selection plus --reference, --total and --idempotency-key. Only declare atomic_v1 when the adapter can create an unpaid order and atomically enforce the binding, expiry and durable deduplication, returning ok=true and orderId. Never pay, claim coupons or retry automatically. Reconcile ambiguous results manually.
+### Unpaid order creation
 
-Previews expire after 90 seconds or restart. The gateway keeps at most 256 live previews in memory.
+1. Use selection_id from an authenticated search result with a request ID, product and store. Selection IDs last ten minutes. prepare_order accepts selection_id and quantity (1–99). Display product, store, city, quantity, reference price if available, preview_id and expiry. The displayed offer price is indicative. No final quote is available. Ask the user explicitly whether to create this exact unpaid order.
+2. Only after consent send preview_id and confirmed=true to confirm_order within 90 seconds. The operator must supply an adapter whose order command creates an unpaid order only. The gateway requires check-wx-ai-pay to explicitly report manual mode, obtains a device identifier from the restored session, and passes the bound product, store, city, quantity, coordinates and device UUID to order. Unsupported or automatic payment modes stop submission. No payment or coupon command follows. The device UUID has no assumed deduplication semantics.
+3. Show the returned order ID and available HTTPS payment link and QR image privately. Never generate a QR from a payment link. Verify the final amount and terms on the payment page. Users handle payment themselves.
+
+PostgreSQL uniquely identifies a selection by session generation, search request, product, store and city. The preview ID correlates an explicit confirmation. A transaction moves pending to unknown before invoking the adapter. A valid response records submitted. Ambiguous outcomes, timeouts and crashes consume the preview permanently. Check the upstream order list manually before making another purchase. A fresh search can issue a distinct request ID. There is no upstream exactly-once guarantee.
 
 ## Verification and release
 
+    # Use a separate disposable PostgreSQL database for TEST_DATABASE_URL.
+    test -n "$TEST_DATABASE_URL"
     go generate ./...
     go vet ./...
     go test -race -covermode=atomic -coverprofile=coverage.out ./...
     go tool cover -func=coverage.out
     ./smoke.sh
 
-The Ginkgo/Gomega suite uses gomock and synthetic fixtures. The smoke script builds a disposable Alpine shell fixture image, starts the gateway and checks HTTP initialization, discovery, search and write rejection. These checks validate the wrapper only. CI requires more than 90% statement coverage and runs native Linux amd64 and arm64 smoke jobs. Manual Release accepts a new vMAJOR.MINOR.PATCH on main and publishes the scratch image to GHCR and a GitHub release.
+The Ginkgo/Gomega suite uses gomock and synthetic fixtures. PostgreSQL integration tests use isolated randomized table prefixes and skip without TEST_DATABASE_URL. The CI test job supplies a temporary database and enforces coverage. The smoke script builds a disposable Alpine shell fixture image, starts the gateway and checks HTTP initialization, discovery, synthetic sign-in, pagination and consent rejection. These checks validate the wrapper only. CI requires more than 90% statement coverage and runs native Linux amd64 and arm64 smoke jobs. Manual Release accepts a new vMAJOR.MINOR.PATCH on main and publishes the scratch image to GHCR and a GitHub release.
