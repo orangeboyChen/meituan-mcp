@@ -57,7 +57,7 @@ func registerApps(s *mcp.Server) {
 	}
 }
 
-func businessLink(raw string) bool {
+func httpsLink(raw string) bool {
 	return linkRejection(raw) == ""
 }
 
@@ -82,17 +82,11 @@ func linkRejection(raw string) string {
 	if u.Port() != "" && u.Port() != "443" {
 		return "port"
 	}
-	h := strings.ToLower(u.Hostname())
-	for _, domain := range []string{"meituan.com", "meituan.net", "dianping.com"} {
-		if h == domain || strings.HasSuffix(h, "."+domain) {
-			return ""
-		}
-	}
-	return "host"
+	return ""
 }
 
 func safePhoto(raw string) bool {
-	if !businessLink(raw) {
+	if !httpsLink(raw) {
 		return false
 	}
 	u, _ := url.Parse(raw)
@@ -123,7 +117,7 @@ func cardResult(name string, out result) (*mcp.CallToolResult, any, error) {
 		}
 		if link, ok := out["authorization_url"].(string); ok {
 			delete(out, "authorization_url")
-			if !businessLink(link) {
+			if !httpsLink(link) {
 				return nil, nil, failed
 			}
 			res.Meta = mcp.Meta{"authorization_url": link}
@@ -138,13 +132,11 @@ func cardResult(name string, out result) (*mcp.CallToolResult, any, error) {
 	case "claim_coupons":
 		text = fmt.Sprintf("新领 %v 张券", out["new_count"])
 	case "prepare_order":
-		text = "请核对商品、门店、数量和参考价，确认后才创建待付款订单。"
+		text = fmt.Sprintf("%v × %v 份", out["product_name"], out["quantity"])
 	case "confirm_order":
-		text = "已创建待付款订单，请核对最终金额后自行付款。"
+		text = "已创建待付款订单。"
 		if out["status"] == "payment_unavailable" {
 			text = fmt.Sprintf("订单 %v 暂无可用付款入口，请到美团订单列表核实，勿重复下单。", out["order_id"])
-		} else if out["WeixinPay-Required"] != nil {
-			text = "订单待付款。请先在美团核对实付金额，付款需另行确认。"
 		}
 		if link, ok := out["payment_url"].(string); ok {
 			text += " " + link

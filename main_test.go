@@ -108,7 +108,7 @@ var _ = Describe("Gateway", func() {
 			Expect(html.MIMEType).To(Equal(appType))
 			Expect(html.Meta).To(HaveKey("ui"))
 			Expect(html.Text).To(ContainSubstring("ui/initialize"))
-			Expect(html.Text).NotTo(ContainSubstring("demo.meituan.com"))
+			Expect(html.Text).NotTo(ContainSubstring("auth.example.invalid"))
 			Expect(html.Text).NotTo(ContainSubstring("__HASH__"))
 		}
 		call("bad", "tools/call", `{"name":"claim_coupons","arguments":{"confirmed":true}}`, 401)
@@ -161,7 +161,13 @@ var _ = Describe("Gateway", func() {
 		Expect(next).To(ContainSubstring(`"request_id":"R2"`))
 		Expect(next).To(ContainSubstring(`"page_size":5`))
 		Expect(next).NotTo(ContainSubstring(`"salePrice":`))
-		for _, fields := range []string{`"page":0`, `"page":2`, `"page":2,"request_id":"R"`, `"page":2,"query_id":"Q"`, `"page":2,"query_id":"--flag","request_id":"R"`, `"page":2,"query_id":"Q","request_id":"a b"`, `"page":1,"request_id":"R"`, `"page_size":0`, `"page_size":2147483648`, `"page":2147483648`, `"max_distance_km":0`, `"max_distance_km":999`, `"max_distance_km":-0.01`} {
+		longInput, err := json.Marshal(map[string]any{
+			"keyword": strings.Repeat("a", 300), "address": strings.Repeat("b", 300),
+			"page_size": 2147483648, "max_distance_km": 1200,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tool("client", "search_products", string(longInput))).To(ContainSubstring("Sample"))
+		for _, fields := range []string{`"page":0`, `"page":2`, `"page":2,"request_id":"R"`, `"page":2,"query_id":"Q"`, `"page":2,"query_id":"--flag","request_id":"R"`, `"page":2,"query_id":"Q","request_id":"a b"`, `"page":1,"request_id":"R"`, `"page_size":0`, `"max_distance_km":0`, `"max_distance_km":-0.01`} {
 			Expect(tool("client", "search_products", `{"keyword":"sample","address":"Synthetic City",`+fields+"}")).To(ContainSubstring("invalid_arguments"))
 		}
 		for _, args := range []string{`{"keyword":"x","address":"demo","lat":0}`, `{"keyword":""}`, `{"keyword":"a"}`} {
@@ -196,7 +202,7 @@ var _ = Describe("Gateway", func() {
 			}
 		}
 		Expect(json.Unmarshal([]byte(tool("client", "prepare_order", `{"selection_id":"`+selection+`","quantity":2}`)), &response)).To(Succeed())
-		args := `{"confirmed":true,"preview_id":"` + response.Result.StructuredContent.PreviewID + `"}`
+		args := `{"preview_id":"` + response.Result.StructuredContent.PreviewID + `"}`
 		submitted := tool("client", "confirm_order", args)
 		for _, field := range []string{"order_id", "payment_url", "payment_qr_image", "unpaid"} {
 			Expect(submitted).To(ContainSubstring(field))

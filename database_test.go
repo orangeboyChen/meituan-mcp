@@ -92,6 +92,9 @@ func TestPersistence(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	if _, exists := preview["expires"]; exists {
+		t.Fatal("unexpected preview deadline")
+	}
 	replay, e := b.prepare(ctx, selection)
 	if e != nil || replay["preview_id"] != preview["preview_id"] {
 		t.Fatal("duplicate preview")
@@ -99,9 +102,9 @@ func TestPersistence(t *testing.T) {
 	if _, e = b.prepare(ctx, purchase{id, 1}); e != consumed {
 		t.Fatal("quantity changed")
 	}
-	input := confirmation{preview["preview_id"].(string), true}
-	if _, e = b.confirm(ctx, confirmation{input.ID, false}); e != invalid {
-		t.Fatal("no consent")
+	input := confirmation{ID: preview["preview_id"].(string)}
+	if _, e = b.confirm(ctx, confirmation{ID: input.ID, Confirmed: new(false)}); e != invalid {
+		t.Fatal("ignored explicit refusal")
 	}
 	other := service{runner: restart, db: reopened}
 	responses := make(chan error, 2)
@@ -316,6 +319,17 @@ func TestOrderFailures(t *testing.T) {
 		t.Fatal("foreign selection")
 	}
 	i := input{City: 1, Lat: new(float64), Lng: new(float64)}
+	// Upstream identifiers are opaque. Display strings are not command flags.
+	listing := reply{RequestID: newID(), ProductList: []product{{
+		ProductID: "offer-1", PoiID: "store.2", ProductName: "-Demo", PoiName: "Sample",
+	}}}
+	if err := b.bind(ctx, a, i, listing); err != nil {
+		t.Fatal(err)
+	}
+	large, err := b.prepare(ctx, purchase{listing.ProductList[0].Selection, 100})
+	if err != nil || large["quantity"] != 100 || large["product_name"] != "-Demo" {
+		t.Fatal("offer or quantity discarded before preview")
+	}
 	item := product{ProductID: "A", PoiID: "B", ProductName: "Sample", PoiName: "Demo"}
 	for _, test := range []struct {
 		cmd, body string
@@ -341,10 +355,10 @@ func TestOrderFailures(t *testing.T) {
 		id := out["preview_id"].(string)
 		file := filepath.Join(dir, test.cmd)
 		os.WriteFile(file, []byte(test.body), 0600)
-		if _, e := b.confirm(ctx, confirmation{id, true}); e != test.want {
+		if _, e := b.confirm(ctx, confirmation{ID: id}); e != test.want {
 			t.Fatalf("unexpected outcome %v", e)
 		}
-		if _, e := b.confirm(ctx, confirmation{id, true}); e != consumed {
+		if _, e := b.confirm(ctx, confirmation{ID: id}); e != consumed {
 			t.Fatal("duplicate")
 		}
 		if _, e := b.prepare(ctx, selection); e != consumed {
@@ -360,7 +374,7 @@ func TestOrderFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	listing := reply{RequestID: newID(), ProductList: []product{item}}
+	listing = reply{RequestID: newID(), ProductList: []product{item}}
 	if err := b.bind(ctx, a, i, listing); err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +382,7 @@ func TestOrderFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	output, err := b.confirm(ctx, confirmation{preview["preview_id"].(string), true})
+	output, err := b.confirm(ctx, confirmation{ID: preview["preview_id"].(string)})
 	if err != nil || output["WeixinPay-Required"] != "synthetic-challenge" || output["status"] != "unpaid" {
 		t.Fatal("missing host handoff", err)
 	}
@@ -388,7 +402,7 @@ func TestOrderFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	confirm := confirmation{preview["preview_id"].(string), true}
+	confirm := confirmation{ID: preview["preview_id"].(string)}
 	output, err = b.confirm(ctx, confirm)
 	if err != nil || output["status"] != "payment_unavailable" || output["order_id"] != "NoRoute" {
 		t.Fatal("missing checkout warning", err)
@@ -396,20 +410,20 @@ func TestOrderFailures(t *testing.T) {
 	if _, err := b.confirm(ctx, confirm); err != consumed {
 		t.Fatal("order without payment route was replayed")
 	}
-	bad := Intent{ID: newID(), Generation: a.Generation, Item: []byte("broken"), Preview: newID(), State: "pending", Expires: time.Now().Add(time.Minute)}
+	bad := Intent{ID: newID(), Generation: a.Generation, Item: []byte("broken"), Preview: newID(), State: "pending"}
 	if v.Create(&bad).Error != nil {
 		t.Fatal(storage)
 	}
 	if _, err := b.prepare(ctx, purchase{bad.ID, 1}); err != failed {
 		t.Fatal("corrupt preview")
 	}
-	if _, err := b.confirm(ctx, confirmation{bad.Preview, true}); err != uncertain {
+	if _, err := b.confirm(ctx, confirmation{ID: bad.Preview}); err != uncertain {
 		t.Fatal("corrupt binding")
 	}
-	if _, err := b.confirm(ctx, confirmation{"invalid", true}); err != consumed {
+	if _, err := b.confirm(ctx, confirmation{ID: "invalid"}); err != consumed {
 		t.Fatal("unknown selection")
 	}
-	if businessLink("http://example.invalid") || businessLink("https://demo@example.invalid") {
+	if httpsLink("http://example.invalid") || httpsLink("https://demo@example.invalid") {
 		t.Fatal("unsafe URL")
 	}
 }
@@ -523,7 +537,7 @@ func TestDatabaseIsolation(t *testing.T) {
 	if _, err := b.prepare(canceled, purchase{"demo", 1}); err != storage {
 		t.Fatal("canceled selection")
 	}
-	if _, err := b.confirm(canceled, confirmation{"demo", true}); err != storage {
+	if _, err := b.confirm(canceled, confirmation{ID: "demo"}); err != storage {
 		t.Fatal("canceled confirmation")
 	}
 	if _, err := b.search(canceled, input{Keyword: "sample", City: 1, Lat: new(float64), Lng: new(float64)}); err != storage {

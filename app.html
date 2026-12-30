@@ -273,7 +273,7 @@
         border-block: 1px solid var(--line);
       }
       input {
-        width: 74px;
+        width: 4em;
         padding: 7px 6px;
       }
       .alert {
@@ -395,11 +395,7 @@
               !u.hash
               ? u.href
               : "";
-          return /(^|\.)(meituan\.com|dianping\.com|meituan\.net)$/.test(
-            u.hostname,
-          )
-            ? u.href
-            : "";
+          return u.href;
         } catch {
           return "";
         }
@@ -451,17 +447,6 @@
           minute: "2-digit",
           second: "2-digit",
           hour12: false,
-        });
-      }
-      function ask(root, label, action, fn) {
-        const buttons = node(root, "div", undefined, "actions");
-        button(buttons, label, () => {
-          buttons.replaceChildren();
-          button(buttons, action, fn, "danger");
-          button(buttons, "取消", () => {
-            buttons.remove();
-            ask(root, label, action, fn);
-          });
         });
       }
       async function call(name, args, next, write = false) {
@@ -554,8 +539,9 @@
           if (d.attempt_id) schedule();
         } else if (phase === "authenticated") {
           node(area, "h3", "登录成功");
-          ask(area, "退出登录", "确认退出", () => login("logout"));
-          ask(area, "切换账号", "确认重新授权", () => login("reauthorize"));
+          const controls = actions();
+          button(controls, "退出登录", () => login("logout"));
+          button(controls, "切换账号", () => login("reauthorize"));
         } else {
           const signed = phase === "signed_out";
           node(
@@ -592,13 +578,22 @@
           node(info, "h3", p.productName || "团购商品");
           const controls = node(info, "div", undefined, "split");
           node(controls, "span", money(p.salePrice), "price");
-          if (p.selection_id)
+          if (p.selection_id) {
+            const count = node(controls, "input");
+            count.type = "number";
+            count.min = 1;
+            count.value = 1;
+            count.setAttribute("aria-label", p.productName + " 购买份数");
             button(
               controls,
-              "选购",
-              () => selectOffer(p, () => offers(d, params)),
+              "下单",
+              () => {
+                if (!count.reportValidity() || !count.value) return;
+                placeOrder(p.selection_id, count.valueAsNumber);
+              },
               "primary",
             );
+          }
         }
         if (!list.length || (d.is_last_page !== false && page === 1)) return;
         const foot = node(card, "footer");
@@ -622,32 +617,6 @@
             ),
           );
         }
-      }
-      function selectOffer(p, back) {
-        reset("核对选择");
-        node(area, "h3", p.productName);
-        node(area, "p", p.poiName);
-        const controls = node(area, "div", undefined, "actions");
-        const label = node(controls, "label", "购买份数 ");
-        const count = node(label, "input");
-        count.type = "number";
-        count.min = 1;
-        count.max = 99;
-        count.value = 1;
-        button(
-          controls,
-          "查看预览",
-          () => {
-            if (!count.reportValidity() || !count.value) return;
-            call(
-              "prepare_order",
-              { selection_id: p.selection_id, quantity: count.valueAsNumber },
-              (v) => preview(v, back),
-            );
-          },
-          "primary",
-        );
-        button(controls, "返回", back);
       }
       function coupons(d) {
         const already = d.status === "already_claimed";
@@ -691,48 +660,23 @@
           if (!info.childNodes.length && !match) ticket.remove();
         }
       }
-      function preview(d, back) {
-        reset("核对订单");
+      async function placeOrder(selection_id, quantity) {
+        const current = epoch;
+        let preview;
+        await call("prepare_order", { selection_id, quantity }, (v) => {
+          preview = v;
+        });
+        if (preview?.preview_id && current === epoch && !closed) {
+          await call("confirm_order", { preview_id: preview.preview_id }, checkout, true);
+        }
+      }
+      function preview(d) {
+        reset("订单预览");
         node(area, "h3", d.product_name);
         node(area, "p", d.poi_name);
-        const lines = node(area, "dl");
-        for (const [label, value] of [
-          ["参考单价", money(d.reference_price_cny)],
-          ["数量", d.quantity + " 份"],
-          ["确认截止", clock(d.expires)],
-        ]) {
-          node(lines, "dt", label);
-          node(lines, "dd", value);
-        }
-        node(area, "p", "实际金额以付款页为准，创建订单不会扣款。");
-        const bar = node(area, "div", undefined, "actions");
-        const submit = button(
-          bar,
-          "确认创建待付款订单",
-          () => {
-            if (Date.now() >= end) {
-              expire();
-              return;
-            }
-            submit.disabled = true;
-            call(
-              "confirm_order",
-              { preview_id: d.preview_id, confirmed: true },
-              checkout,
-              true,
-            );
-          },
-          "primary",
-        );
-        const end = Date.parse(d.expires);
-        function expire() {
-          submit.disabled = true;
-          alertBox.textContent = "预览已过期，请重新选择商品。";
-        }
-        if (!Number.isFinite(end) || end <= Date.now()) expire();
-        else
-          expiresTimer = setTimeout(expire, Math.min(90000, end - Date.now()));
-        if (back) button(bar, "取消", back);
+        node(area, "p", money(d.reference_price_cny) + " × " + d.quantity + " 份");
+        button(node(area, "div", undefined, "actions"), "下单", () =>
+          call("confirm_order", { preview_id: d.preview_id }, checkout, true), "primary");
       }
       function checkout(d) {
         const image = safe(d.payment_qr_image, true);
@@ -759,8 +703,6 @@
           "打开付款页",
           d.payment_url,
         );
-        if (!link && !image)
-          node(area, "p", "请先在美团核对实付金额，微信付款需另行确认。");
       }
       function render(v) {
         const d = v.structuredContent || {};

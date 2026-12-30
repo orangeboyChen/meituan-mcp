@@ -26,7 +26,6 @@ const products = [
 ];
 const preview = {
   preview_id: "P",
-  expires: until,
   product_name: "Sample",
   poi_name: "Demo",
   reference_price_cny: "9.50",
@@ -35,7 +34,7 @@ const preview = {
 const checkout = {
   status: "unpaid",
   order_id: "X",
-  payment_url: "https://demo.meituan.com/payment",
+  payment_url: "https://checkout.example.invalid/payment",
   payment_qr_image: "https://p0.meituan.net/demo/qr.png",
 };
 const pilot = async () => {
@@ -177,19 +176,15 @@ const pilot = async () => {
       page: 2,
     });
     await show("offers", { products });
-    await press(/选购/);
     await frame.getByRole("spinbutton").fill("2");
-    await press(/查看预览/);
-    await waitForText("核对订单");
-    assert.deepEqual(await actions(), [
-      { name: "prepare_order", arguments: { selection_id: "s", quantity: 2 } },
-    ]);
-    await press(/确认创建待付款订单/);
+    assert.deepEqual(await actions(), []);
+    await press(/^下单$/);
     await waitForText("订单号 X");
     await clean();
+    assert.deepEqual((await actions())[0], { name: "prepare_order", arguments: { selection_id: "s", quantity: 2 } });
     assert.deepEqual((await actions())[1], {
       name: "confirm_order",
-      arguments: { preview_id: "P", confirmed: true },
+      arguments: { preview_id: "P" },
     });
     assert.equal((await actions()).length, 2);
     await press(/打开付款页/);
@@ -197,7 +192,7 @@ const pilot = async () => {
     assert.equal((await actions())[2].name, "open");
     await show("checkout", {
       ...checkout,
-      payment_url: "https://meituan.com.example.invalid",
+      payment_url: "https://example.invalid:8443",
       payment_qr_image: "https://p0.meituan.net/x?secret=demo",
     });
     await waitForText("订单号 X");
@@ -207,13 +202,16 @@ const pilot = async () => {
     await show("checkout", { order_id: "X", status: "payment_unavailable" });
     await waitForText("勿重复下单");
     await show("checkout", { order_id: "X", status: "unpaid", "WeixinPay-Required": "synthetic-only" });
-    await waitForText("微信付款需另行确认");
+    await waitForText("订单号 X");
     assert.equal(await frame.locator("button,img").count(), 0);
     assert.equal(await frame.getByText("synthetic-only").count(), 0);
     assert.equal((await actions()).length, 0);
-    await show("preview", { ...preview, expires: "2001-01-01T00:00:00Z" });
-    await waitForText("预览已过期");
-    assert.equal(await frame.getByRole("button").first().isDisabled(), true);
+    await show("preview", preview);
+    await waitForText("订单预览");
+    assert.deepEqual(await actions(), []);
+    await press(/^下单$/);
+    await waitForText("订单号 X");
+    assert.deepEqual(await actions(), [{ name: "confirm_order", arguments: { preview_id: "P" } }]);
     await show("coupons", {
       new_count: 1,
       coupons: [
@@ -245,7 +243,7 @@ const pilot = async () => {
       "account",
       { status: "awaiting", attempt_id: "test", expires: until },
       {
-        authorization_url: "https://demo.meituan.com/",
+        authorization_url: "https://auth.example.invalid/",
         qr_png_base64:
           "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
       },
@@ -259,8 +257,7 @@ const pilot = async () => {
       { name: "check_login", arguments: { attempt_id: "test" } },
     ]);
     await press(/退出登录/);
-    assert.equal((await actions()).length, 2);
-    await press(/确认退出/);
+
     await waitForText("已退出当前账号");
     assert.deepEqual((await actions())[2], {
       name: "login",

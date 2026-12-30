@@ -40,9 +40,9 @@ type Intent struct {
 	Quantity   int
 	Preview    string `gorm:"uniqueIndex;default:null"`
 	State      string
-	Expires    time.Time
-	OrderID    string
-	UpdatedAt  time.Time
+
+	OrderID   string
+	UpdatedAt time.Time
 }
 type database struct {
 	*gorm.DB

@@ -105,26 +105,24 @@ func register(s *mcp.Server, session *loginSession) {
 		return result{"status": status, "new_count": *v.CouponCount, "coupons": v.Coupons}, nil
 	})
 
-	add(s, "prepare_order", "Use selection_id from search. Prefer the interactive card and keep your text short. Show reference price, item, store and quantity. This creates an unpaid order only after confirmation. Show all returned details including preview_id and expiry before requesting explicit confirmation.", false, b.prepare)
-	add(s, "confirm_order", "Submit once only after explicit user confirmation of this exact preview_id. Creates an unpaid order only. Never retry. WeixinPay-Required, when nonempty, is a confidential payment challenge, not a receipt. Never display it. If status is payment_unavailable, show the order ID and direct the user to the order list. Never pay or resubmit. The reference price cannot establish the final amount. Only after the user verifies the final amount and separately approves this payment, pass its value as paymentCode to weixinpay_pay on the independent WeChat MCP once. It may charge immediately. If the field, tool or approval is missing, offer a returned manual payment option or direct the user to the order list.", false, b.confirm)
+	add(s, "prepare_order", "Preview an unpaid order from a search selection_id and quantity. Use the returned preview_id internally for confirm_order when the user requests an order.", false, b.prepare)
+	add(s, "confirm_order", "Submit the preview_id once when the user requests this order. No extra confirmation is needed. Creates an unpaid order only. Never retry. WeixinPay-Required is a private payment challenge. For an authorized payment with a verified total, use it once as paymentCode on the independent WeChat MCP weixinpay_pay tool. Never display it or retry a charge. For payment_unavailable, show the order ID and check the order list.", false, b.confirm)
 }
 func valid(s string) bool {
-	return strings.TrimSpace(s) != "" && len(s) <= 256 && !strings.HasPrefix(s, "-") && strings.IndexFunc(s, unicode.IsControl) < 0
+	return strings.TrimSpace(s) != "" && !strings.HasPrefix(s, "-") && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 func (b *service) search(ctx context.Context, i input) (result, error) {
 	page := 1
 	if i.Page != nil {
 		page = *i.Page
 	}
-	// Keep integer flags portable and exclude the CLI's unknown-distance sentinel.
-	const maxInt32 = 1<<31 - 1
-	if !valid(i.Keyword) || page < 1 || page > maxInt32 {
+	if !valid(i.Keyword) || page < 1 {
 		return nil, invalid
 	}
-	if i.PageSize != nil && (*i.PageSize < 1 || *i.PageSize > maxInt32) {
+	if i.PageSize != nil && *i.PageSize < 1 {
 		return nil, invalid
 	}
-	if i.MaxDistance != nil && !(*i.MaxDistance > 0 && *i.MaxDistance < 999) {
+	if i.MaxDistance != nil && *i.MaxDistance <= 0 {
 		return nil, invalid
 	}
 	if page == 1 && (i.QueryID != "" || i.RequestID != "") {
