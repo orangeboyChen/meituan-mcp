@@ -273,7 +273,7 @@
         border-block: 1px solid var(--line);
       }
       input {
-        width: 74px;
+        width: 4em;
         padding: 7px 6px;
       }
       .alert {
@@ -449,17 +449,6 @@
           hour12: false,
         });
       }
-      function ask(root, label, action, fn) {
-        const buttons = node(root, "div", undefined, "actions");
-        button(buttons, label, () => {
-          buttons.replaceChildren();
-          button(buttons, action, fn, "danger");
-          button(buttons, "取消", () => {
-            buttons.remove();
-            ask(root, label, action, fn);
-          });
-        });
-      }
       async function call(name, args, next, write = false) {
         if (locked || closed) return;
         const rev = epoch;
@@ -550,8 +539,9 @@
           if (d.attempt_id) schedule();
         } else if (phase === "authenticated") {
           node(area, "h3", "登录成功");
-          ask(area, "退出登录", "确认退出", () => login("logout"));
-          ask(area, "切换账号", "确认重新授权", () => login("reauthorize"));
+          const controls = actions();
+          button(controls, "退出登录", () => login("logout"));
+          button(controls, "切换账号", () => login("reauthorize"));
         } else {
           const signed = phase === "signed_out";
           node(
@@ -588,13 +578,26 @@
           node(info, "h3", p.productName || "团购商品");
           const controls = node(info, "div", undefined, "split");
           node(controls, "span", money(p.salePrice), "price");
-          if (p.selection_id)
+          if (p.selection_id) {
+            const count = node(controls, "input");
+            count.type = "number";
+            count.min = 1;
+            count.value = 1;
+            count.setAttribute("aria-label", p.productName + " 购买份数");
             button(
               controls,
               "选购",
-              () => selectOffer(p, () => offers(d, params)),
+              () => {
+                if (!count.reportValidity() || !count.value) return;
+                call(
+                  "prepare_order",
+                  { selection_id: p.selection_id, quantity: count.valueAsNumber },
+                  (v) => preview(v, () => offers(d, params)),
+                );
+              },
               "primary",
             );
+          }
         }
         if (!list.length || (d.is_last_page !== false && page === 1)) return;
         const foot = node(card, "footer");
@@ -618,32 +621,6 @@
             ),
           );
         }
-      }
-      function selectOffer(p, back) {
-        reset("核对选择");
-        node(area, "h3", p.productName);
-        node(area, "p", p.poiName);
-        const controls = node(area, "div", undefined, "actions");
-        const label = node(controls, "label", "购买份数 ");
-        const count = node(label, "input");
-        count.type = "number";
-        count.min = 1;
-        count.max = 99;
-        count.value = 1;
-        button(
-          controls,
-          "查看预览",
-          () => {
-            if (!count.reportValidity() || !count.value) return;
-            call(
-              "prepare_order",
-              { selection_id: p.selection_id, quantity: count.valueAsNumber },
-              (v) => preview(v, back),
-            );
-          },
-          "primary",
-        );
-        button(controls, "返回", back);
       }
       function coupons(d) {
         const already = d.status === "already_claimed";
@@ -700,7 +677,6 @@
           node(lines, "dt", label);
           node(lines, "dd", value);
         }
-        node(area, "p", "实际金额以付款页为准，创建订单不会扣款。");
         const bar = node(area, "div", undefined, "actions");
         const submit = button(
           bar,

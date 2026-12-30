@@ -105,7 +105,7 @@ func register(s *mcp.Server, session *loginSession) {
 		return result{"status": status, "new_count": *v.CouponCount, "coupons": v.Coupons}, nil
 	})
 
-	add(s, "prepare_order", "Use selection_id from search. Prefer the interactive card and keep your text short. Show reference price, item, store and quantity. This creates an unpaid order only after confirmation. Show all returned details including preview_id and expiry before requesting explicit confirmation.", false, b.prepare)
+	add(s, "prepare_order", "Preview an unpaid order from a search selection_id and quantity. Show the item, store, quantity, reference price if available and expiration. Keep preview_id for confirm_order.", false, b.prepare)
 	add(s, "confirm_order", "Submit once only after explicit user confirmation of this exact preview_id. Creates an unpaid order only. Never retry. WeixinPay-Required is a private payment challenge. For an authorized payment with a verified total, use it once as paymentCode on the independent WeChat MCP weixinpay_pay tool. Never display it or retry a charge. For payment_unavailable, show the order ID and check the order list.", false, b.confirm)
 }
 func valid(s string) bool {

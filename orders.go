@@ -40,7 +40,7 @@ func (b *service) bind(ctx context.Context, a Account, i input, v reply) error {
 	}
 	return b.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for idx, p := range v.ProductList {
-			if !idPattern.MatchString(p.ProductID) || !idPattern.MatchString(p.PoiID) || !valid(p.ProductName) || !valid(p.PoiName) {
+			if !valid(p.ProductID) || !valid(p.PoiID) || strings.TrimSpace(p.ProductName) == "" || strings.TrimSpace(p.PoiName) == "" {
 				continue
 			}
 			item := Intent{ID: newID(), Generation: a.Generation, Request: v.RequestID, Product: p.ProductID, Store: p.PoiID, City: i.City, State: "selected", Expires: time.Now().Add(10 * time.Minute)}
@@ -61,7 +61,7 @@ func (b *service) bind(ctx context.Context, a Account, i input, v reply) error {
 	})
 }
 func (b *service) prepare(ctx context.Context, i purchase) (result, error) {
-	if !idPattern.MatchString(i.Selection) || i.Quantity < 1 || i.Quantity > 99 {
+	if !idPattern.MatchString(i.Selection) || i.Quantity < 1 {
 		return nil, invalid
 	}
 	a, e := b.db.account(ctx)
@@ -147,7 +147,7 @@ func (b *service) confirm(ctx context.Context, i confirmation) (result, error) {
 	if errors.Is(e, unsupported) {
 		return nil, unsupported
 	}
-	if e != nil || !idPattern.MatchString(v.OrderID) {
+	if e != nil || !valid(v.OrderID) {
 		return nil, uncertain
 	}
 	saved := b.db.WithContext(ctx).Model(&Intent{}).Where(&Intent{ID: item.ID, State: "unknown"}).Updates(Intent{State: "submitted", OrderID: v.OrderID})

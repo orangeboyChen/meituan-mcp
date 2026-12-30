@@ -177,9 +177,9 @@ const pilot = async () => {
       page: 2,
     });
     await show("offers", { products });
-    await press(/选购/);
     await frame.getByRole("spinbutton").fill("2");
-    await press(/查看预览/);
+    assert.deepEqual(await actions(), []);
+    await press(/选购/);
     await waitForText("核对订单");
     assert.deepEqual(await actions(), [
       { name: "prepare_order", arguments: { selection_id: "s", quantity: 2 } },
@@ -259,8 +259,7 @@ const pilot = async () => {
       { name: "check_login", arguments: { attempt_id: "test" } },
     ]);
     await press(/退出登录/);
-    assert.equal((await actions()).length, 2);
-    await press(/确认退出/);
+
     await waitForText("已退出当前账号");
     assert.deepEqual((await actions())[2], {
       name: "login",

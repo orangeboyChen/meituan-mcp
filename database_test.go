@@ -316,6 +316,17 @@ func TestOrderFailures(t *testing.T) {
 		t.Fatal("foreign selection")
 	}
 	i := input{City: 1, Lat: new(float64), Lng: new(float64)}
+	// Upstream identifiers are opaque. Display strings are not command flags.
+	listing := reply{RequestID: newID(), ProductList: []product{{
+		ProductID: "offer-1", PoiID: "store.2", ProductName: "-Demo", PoiName: "Sample",
+	}}}
+	if err := b.bind(ctx, a, i, listing); err != nil {
+		t.Fatal(err)
+	}
+	large, err := b.prepare(ctx, purchase{listing.ProductList[0].Selection, 100})
+	if err != nil || large["quantity"] != 100 || large["product_name"] != "-Demo" {
+		t.Fatal("offer or quantity discarded before preview")
+	}
 	item := product{ProductID: "A", PoiID: "B", ProductName: "Sample", PoiName: "Demo"}
 	for _, test := range []struct {
 		cmd, body string
@@ -360,7 +371,7 @@ func TestOrderFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	listing := reply{RequestID: newID(), ProductList: []product{item}}
+	listing = reply{RequestID: newID(), ProductList: []product{item}}
 	if err := b.bind(ctx, a, i, listing); err != nil {
 		t.Fatal(err)
 	}
