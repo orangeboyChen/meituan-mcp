@@ -157,12 +157,12 @@ func TestVaultFailures(t *testing.T) {
 	defer os.RemoveAll(c.state)
 	for _, body := range []string{"", "{}", "null", "[]", `{"device_token":""}`, `{"device_token":"demo"}`} {
 		os.WriteFile(filepath.Join(c.state, "a.json"), []byte(body), 0600)
-		if _, err = v.capture(c, a.Generation); err != credentials {
+		if _, err = v.capture(ctx, c, a.Generation); err != credentials {
 			t.Fatal("incomplete pair accepted")
 		}
 	}
 	os.WriteFile(filepath.Join(c.state, "b.json"), []byte(`{"session":"demo"}`), 0600)
-	a.Sealed, err = v.capture(c, a.Generation)
+	a.Sealed, err = v.capture(ctx, c, a.Generation)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,12 +473,12 @@ func TestDatabaseIsolation(t *testing.T) {
 		for i, file := range v.files {
 			os.WriteFile(filepath.Join(child.state, file), []byte(pair[i]), 0600)
 		}
-		if _, err := v.capture(child, state.Generation); err != credentials {
+		if _, err := v.capture(ctx, child, state.Generation); err != credentials {
 			t.Fatal("incomplete pair")
 		}
 	}
 	os.WriteFile(filepath.Join(child.state, "a.json"), []byte(`{"adapter":{"device_token":"sample"}}`), 0600)
-	sealed, e := v.capture(child, state.Generation)
+	sealed, e := v.capture(ctx, child, state.Generation)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -500,7 +500,7 @@ func TestDatabaseIsolation(t *testing.T) {
 			t.Fatal("unsafe file permissions")
 		}
 	}
-	if _, err = v.capture(command{state: "/nonexistent-synthetic"}, state.Generation); err != credentials {
+	if _, err = v.capture(ctx, command{state: "/nonexistent-synthetic"}, state.Generation); err != credentials {
 		t.Fatal("invalid root")
 	}
 	if _, err = v.home(Account{Generation: newID(), Sealed: state.Sealed}); err != credentials {
