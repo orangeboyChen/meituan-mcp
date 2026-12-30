@@ -129,6 +129,16 @@ func cardResult(name string, out result) (*mcp.CallToolResult, any, error) {
 		}
 	case "search_products":
 		text = fmt.Sprintf("找到 %d 个团购", len(out["products"].([]product)))
+		switch out["location_source"] {
+		case "current_location":
+			text += "，按当前位置搜索"
+		case "coordinates":
+			text += "，按指定坐标搜索"
+		case "address":
+			text += "，按地址定位搜索"
+		case "area":
+			text += "，距离以区域定位点为准"
+		}
 	case "claim_coupons":
 		text = fmt.Sprintf("新领 %v 张券", out["new_count"])
 	case "prepare_order":
@@ -137,6 +147,16 @@ func cardResult(name string, out result) (*mcp.CallToolResult, any, error) {
 		text = "已创建待付款订单。"
 		if out["status"] == "payment_unavailable" {
 			text = fmt.Sprintf("订单 %v 暂无可用付款入口，请到美团订单列表核实，勿重复下单。", out["order_id"])
+		}
+		if methods, ok := out["payment_methods"].([]paymentMethod); ok && len(methods) > 0 {
+			names := make([]string, 0, len(methods))
+			for _, method := range methods {
+				names = append(names, method.Label)
+			}
+			text += "可用方式：" + strings.Join(names, "、") + "。"
+			if out["WeixinPay-Required"] != nil {
+				text += "微信支付由独立的微信支付 MCP 处理，尚未扣款。"
+			}
 		}
 		if link, ok := out["payment_url"].(string); ok {
 			text += " " + link

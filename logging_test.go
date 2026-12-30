@@ -36,6 +36,17 @@ func TestLogCodes(t *testing.T) {
 	logOperation(canceled, "mcp.tool", "confirm_order", time.Now(), nil, uncertain)
 	logOperation(canceled, "cli.call", "search", time.Now(), nil, failed)
 	logOperation(ctx, "mcp.tool", "confirm_order", time.Now(), result{"status": "payment_unavailable", "order_id": "sensitive-demo"}, nil)
+	routes := reply{OrderID: "sensitive-demo", PaymentCode: "sensitive-demo", PayShortLink: "https://example.invalid/sensitive-demo", PayQRCodeImage: "https://p0.meituan.net/sensitive-demo.png"}
+	logCheckout(ctx, routes, checkoutResult(routes))
+	logOperation(ctx, "mcp.tool", "search_products", time.Now(), result{"address": "sensitive-demo", "lat": 0.000123, "lng": 0.000456}, nil)
+	for _, forbidden := range []string{"0.000123", "0.000456", "sensitive-demo", "WeixinPay-Required"} {
+		if strings.Contains(buf.String(), forbidden) {
+			t.Fatal("sensitive result in logs")
+		}
+	}
+	if !strings.Contains(buf.String(), `"has_wechat":true`) {
+		t.Fatal("missing safe payment diagnostic")
+	}
 	logOperation(ctx, "mcp.tool", "login", time.Now(), nil, errors.New("sensitive-demo"))
 	for _, code := range []string{"order_outcome_unknown", "canceled", "payment_unavailable", "internal_error"} {
 		if !strings.Contains(buf.String(), code) || strings.Contains(buf.String(), "sensitive-demo") {
@@ -220,6 +231,71 @@ func TestStatePairDiagnostics(t *testing.T) {
 		var line map[string]any
 		if json.Unmarshal(buf.Bytes(), &line) != nil || line["msg"] != "session.capture" || line["code"] != tc.code || strings.Contains(buf.String(), "private-demo") || strings.Contains(buf.String(), dir) {
 			t.Fatal("unsafe or missing capture classification", tc.code)
+		}
+	}
+}
+
+func TestTraceSafeSearchAndCheckout(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil)).With("trace_id", "fixture-trace")
+	ctx := context.WithValue(context.Background(), requestLogKey{}, logger)
+	on, off := true, false
+	for _, tc := range []struct {
+		res           reply
+		route, reason string
+	}{
+		{reply{AIPay: &on}, "unavailable", "missing_challenge"},
+		{reply{AIPay: &on, PaymentCode: "hidden-marker\nprivate"}, "unavailable", "invalid_challenge"},
+		{reply{AIPay: &on, PaymentCode: "   ", PayShortLink: "https://checkout.example.invalid/hidden-marker"}, "manual", "blank_challenge"},
+		{reply{AIPay: &on, PaymentCode: strings.Repeat("x", 65537)}, "unavailable", "oversize_challenge"},
+		{reply{AIPay: &off, PaymentCode: "hidden-marker", PayShortLink: "https://checkout.example.invalid/demo"}, "manual", "mode_mismatch"},
+		{reply{AIPay: &on, PaymentCode: "hidden-marker", PayShortLink: "https://checkout.example.invalid/demo", PayQRCodeImage: "https://p0.meituan.net/demo.png"}, "mixed", "challenge_available"},
+		{reply{AIPay: &off, PayShortLink: "http://example.invalid/hidden-marker", PayQRCodeImage: "https://example.invalid/hidden-marker"}, "unavailable", "no_usable_route"},
+	} {
+		buf.Reset()
+		tc.res.OrderID = "hidden-marker"
+		tc.res.Device = "hidden-marker"
+		out := checkoutResult(tc.res)
+		logCheckout(ctx, tc.res, out)
+		var entry map[string]any
+		if json.Unmarshal(buf.Bytes(), &entry) != nil || entry["trace_id"] != "fixture-trace" || entry["route"] != tc.route || entry["reason"] != tc.reason || strings.Contains(buf.String(), "hidden-marker") || strings.Contains(buf.String(), "https:") {
+			t.Fatal("unsafe or incorrect route event", tc.reason)
+		}
+		if entry["challenge_present"] != (tc.res.PaymentCode != "") || entry["has_wechat"] != (out["WeixinPay-Required"] != nil) ||
+			entry["page_present"] != (tc.res.PayShortLink != "") || entry["has_page"] != (out["payment_url"] != nil) ||
+			entry["qr_present"] != (tc.res.PayQRCodeImage != "") || entry["has_qr"] != (out["payment_qr_image"] != nil) {
+			t.Fatal("incorrect presence or usability indicator")
+		}
+	}
+	db := testVault(t, command{"/missing", t.TempDir(), nil})
+	b := service{runner: db, db: db.database}
+	fixLat, fixLng := 0.000123, 0.000456
+	for _, tc := range []struct {
+		in             input
+		source, reason string
+	}{
+		{input{LocationSource: "current_location", City: 1, Lat: &fixLat, Lng: &fixLng}, "current_location", "direct"},
+		{input{LocationSource: "current_location", Address: "hidden-marker"}, "current_location", "conflicting_inputs"},
+		{input{LocationSource: "hidden-marker"}, "unknown", "invalid_source"},
+		{input{LocationSource: "area", Address: "hidden-marker"}, "area", "geocode_failed"},
+		{input{Address: "hidden-marker"}, "address", "geocode_failed"},
+		{input{}, "missing", "ask_location"},
+	} {
+		buf.Reset()
+		tc.in.Keyword = "hidden-marker"
+		_, _ = b.search(ctx, tc.in)
+		var entry map[string]any
+		for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+			if json.Unmarshal(line, &entry) != nil {
+				t.Fatal("malformed event")
+			}
+			if entry["msg"] == "search.center" {
+				break
+			}
+		}
+		if entry["trace_id"] != "fixture-trace" || entry["source"] != tc.source || entry["reason"] != tc.reason ||
+			strings.Contains(buf.String(), "hidden-marker") || strings.Contains(buf.String(), "0.000123") || strings.Contains(buf.String(), "0.000456") {
+			t.Fatal("unsafe or missing search center", tc.reason)
 		}
 	}
 }

@@ -68,6 +68,7 @@ const pilot = async () => {
           search_products: {
             page: 2,
             is_last_page: true,
+            location_source: "area",
             products: [{ productName: "Page two" }],
           },
         };
@@ -152,6 +153,14 @@ const pilot = async () => {
     const waitForText = (text) =>
       frame.getByText(text, { exact: false }).first().waitFor();
     const press = (name) => frame.getByRole("button", { name }).first().click();
+    for (const [source, title] of [
+      ["current_location","当前位置附近"], ["coordinates","指定坐标附近"],
+      ["address","地址定位点附近"], ["area","按区域定位点搜索"],
+    ]) {
+      await show("offers", { products, location_source:source });
+      await waitForText(title);
+      assert.deepEqual(await actions(), []);
+    }
     await show("offers", {
       products,
       query_id: "Q",
@@ -168,6 +177,7 @@ const pilot = async () => {
     assert.deepEqual(await actions(), []);
     await press(/下一页/);
     await waitForText("Page two");
+    await waitForText("按区域定位点搜索");
     assert.deepEqual((await actions())[0].arguments, {
       keyword: "sample",
       address: "Synthetic City",
@@ -201,7 +211,20 @@ const pilot = async () => {
     await waitForText("暂无可用付款入口");
     await show("checkout", { order_id: "X", status: "payment_unavailable" });
     await waitForText("勿重复下单");
+    await show("checkout", {
+      order_id:"X", status:"unpaid", payment_methods:[{code:"wechat_pay",label:"微信支付"}],
+    });
+    await waitForText("微信支付");
+    assert.deepEqual(await actions(), []);
+    await show("checkout", { ...checkout, payment_methods: [{code:"payment_page",label:"付款页"}] });
+    await waitForText("订单号 X");
+    assert.equal(await frame.getByText("微信支付").count(), 0);
+    await show("checkout", { ...checkout, payment_methods:[{code:"wechat_pay",label:"微信支付"}], "WeixinPay-Required":"synthetic-only" });
+    await waitForText("微信支付");
+    assert.equal(await frame.locator("button").count(),1);
+    assert.deepEqual(await actions(), []);
     await show("checkout", { order_id: "X", status: "unpaid", "WeixinPay-Required": "synthetic-only" });
+    await waitForText("微信支付");
     await waitForText("订单号 X");
     assert.equal(await frame.locator("button,img").count(), 0);
     assert.equal(await frame.getByText("synthetic-only").count(), 0);

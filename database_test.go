@@ -87,6 +87,35 @@ func TestPersistence(t *testing.T) {
 		t.Fatal(e)
 	}
 	id := out["products"].([]product)[0].Selection
+	base, suffix, bound := strings.Cut(id, ".")
+	var saved Intent
+	if !bound || v.Where(&Intent{ID: base}).First(&saved).Error != nil {
+		t.Fatal("missing opaque selection")
+	}
+	raw, err := v.box.Open(nil, nil, saved.Item, []byte(base))
+	var stored display
+	if err != nil || json.Unmarshal(raw, &stored) != nil || stored.Lat != "" || stored.Lng != "" {
+		t.Fatal("stored the search fix")
+	}
+	if _, err := b.prepare(ctx, purchase{base, 2}); err != invalid {
+		t.Fatal("stripped center accepted")
+	}
+	if _, err := b.prepare(ctx, purchase{base + ".broken", 2}); err != invalid {
+		t.Fatal("malformed center accepted")
+	}
+	if b.openCenter(newID(), suffix, &stored) != invalid {
+		t.Fatal("center transplanted between offers")
+	}
+	// Existing active sessions can still prepare offers from before the upgrade.
+	legacy := Intent{ID: newID(), Generation: a.Generation, Request: newID(), Product: "legacy", Store: "demo", City: 1, State: "selected"}
+	data, _ := json.Marshal(display{Product: "Sample", Store: "Demo", Lat: "0", Lng: "0"})
+	legacy.Item = v.box.Seal(nil, nil, data, []byte(legacy.ID))
+	if v.Create(&legacy).Error != nil {
+		t.Fatal(storage)
+	}
+	if _, err := b.prepare(ctx, purchase{legacy.ID, 1}); err != nil {
+		t.Fatal("legacy selection rejected")
+	}
 	selection := purchase{id, 2}
 	preview, e := b.prepare(ctx, selection)
 	if e != nil {
@@ -103,6 +132,12 @@ func TestPersistence(t *testing.T) {
 		t.Fatal("quantity changed")
 	}
 	input := confirmation{ID: preview["preview_id"].(string)}
+	prefix, _, _ := strings.Cut(input.ID, ".")
+	for _, bad := range []string{prefix, prefix + ".broken"} {
+		if _, err := b.confirm(ctx, confirmation{ID: bad}); err != invalid {
+			t.Fatal("corrupt center consumed a preview")
+		}
+	}
 	if _, e = b.confirm(ctx, confirmation{ID: input.ID, Confirmed: new(false)}); e != invalid {
 		t.Fatal("ignored explicit refusal")
 	}
