@@ -23,7 +23,8 @@ var _ = Describe("Gateway", func() {
 	It("uses independent HTTP requests for discovery and execution", func() {
 		path, _ := filepath.Abs("fake.sh")
 		state := GinkgoT().TempDir()
-		store := testVault(GinkgoT(), command{path, state, nil})
+		control := GinkgoT().TempDir()
+		store := testVault(GinkgoT(), command{path, state, []string{control}})
 		parent := httptest.NewServer(handler(store, "client"))
 		defer parent.Close()
 		call := func(key, method, params string, status int) string {
@@ -90,6 +91,9 @@ var _ = Describe("Gateway", func() {
 		Expect(json.Unmarshal([]byte(call("client", "resources/list", "{}", 200)), &resources)).To(Succeed())
 		Expect(resources.Result.Resources).To(HaveLen(5))
 		list := call("client", "tools/list", "{}", 200)
+		for _, hint := range []string{"location_source", "current_location", "area", "nearby", "Never guess"} {
+			Expect(list).To(ContainSubstring(hint))
+		}
 		for _, r := range resources.Result.Resources {
 			Expect(r.MIMEType).To(Equal(appType))
 			Expect(list).To(ContainSubstring(`"resourceUri":"` + r.URI + `"`))
@@ -143,6 +147,22 @@ var _ = Describe("Gateway", func() {
 		}
 		Expect(tool("client", "search_products", `{"keyword":"a","lat":0,"lng":0,"city_id":1}`)).To(ContainSubstring("Sample"))
 		Expect(tool("client", "search_products", `{"keyword":"a","lat":0,"lng":0,"city_id":1}`)).To(ContainSubstring(`"salePrice":12.50`))
+		for _, tc := range []struct{ fields, source, label string }{
+			{`"lat":0,"lng":0,"city_id":1`, "coordinates", "指定坐标"},
+			{`"location_source":"current_location","lat":0.000123,"lng":0.000456,"city_id":1`, "current_location", "当前位置"},
+			{`"address":"Synthetic City Demo Square"`, "address", "地址定位"},
+			{`"location_source":"area","address":"Synthetic City Demo District"`, "area", "区域定位点"},
+		} {
+			body := tool("client", "search_products", `{"keyword":"sample",`+tc.fields+`}`)
+			Expect(body).To(ContainSubstring(`"location_source":"` + tc.source + `"`))
+			Expect(body).To(ContainSubstring(tc.label))
+			for _, hidden := range []string{"0.000123", "0.000456", "Synthetic City", "Demo District"} {
+				Expect(body).NotTo(ContainSubstring(hidden))
+			}
+		}
+		for _, fields := range []string{`"location_source":"current_location"`, `"location_source":"current_location","address":"Synthetic City Demo District"`, `"city_id":1,"location_source":"current_location","lat":0`, `"location_source":"area"`} {
+			Expect(tool("client", "search_products", `{"keyword":"sample",`+fields+`}`)).To(ContainSubstring("location_required"))
+		}
 		first := tool("client", "search_products", `{"keyword":"sample","address":"Synthetic City"}`)
 		Expect(first).To(ContainSubstring(`"is_last_page":false`))
 		var offerResponse struct {
@@ -207,8 +227,57 @@ var _ = Describe("Gateway", func() {
 		for _, field := range []string{"order_id", "payment_url", "payment_qr_image", "unpaid"} {
 			Expect(submitted).To(ContainSubstring(field))
 		}
+		Expect(submitted).To(ContainSubstring("payment_methods"))
+		Expect(submitted).To(ContainSubstring("付款页"))
+		Expect(submitted).To(ContainSubstring("扫码付款"))
+		Expect(submitted).NotTo(ContainSubstring("微信支付"))
 		Expect(submitted).NotTo(ContainSubstring("synthetic"))
 		Expect(tool("client", "confirm_order", args)).To(ContainSubstring("consumed"))
+		// Exercise the private handoff through the same authenticated HTTP path.
+		for op, data := range map[string]string{
+			"check-wx-ai-pay": `{"ok":true,"useWxAIPay":true}`,
+			"order":           `{"ok":true,"success":true,"useWxAIPay":true,"orderId":"DemoWx","WeixinPay-Required":"demo-private"}`,
+			"search":          `{"ok":true,"success":true,"requestId":"DemoWx","productList":[{"productId":"A","poiId":"B","productName":"Sample","poiName":"Demo"}]}`,
+		} {
+			Expect(os.WriteFile(filepath.Join(control, op), []byte(data), 0600)).To(Succeed())
+		}
+		// Fail any geocoding attempt: a real fix must go directly to search.
+		Expect(os.WriteFile(filepath.Join(control, "location-by-address"), []byte(`{"ok":false}`), 0600)).To(Succeed())
+		host := tool("client", "search_products", `{"keyword":"sample","location_source":"current_location","lat":0.000123,"lng":0.000456,"city_id":1}`)
+		Expect(host).To(ContainSubstring(`"location_source":"current_location"`))
+		search.Result.StructuredContent.Products = nil
+		Expect(json.Unmarshal([]byte(host), &search)).To(Succeed())
+		Expect(search.Result.StructuredContent.Products).To(HaveLen(1))
+		id := search.Result.StructuredContent.Products[0].Selection
+		Expect(json.Unmarshal([]byte(tool("client", "prepare_order", `{"selection_id":"`+id+`","quantity":1}`)), &response)).To(Succeed())
+		order := tool("client", "confirm_order", `{"preview_id":"`+response.Result.StructuredContent.PreviewID+`"}`)
+		var handoff struct {
+			Result struct {
+				Content           []struct{ Text string }
+				StructuredContent struct {
+					Methods []paymentMethod `json:"payment_methods"`
+					Status  string
+				}
+			}
+		}
+		Expect(json.Unmarshal([]byte(order), &handoff)).To(Succeed())
+		Expect(handoff.Result.StructuredContent.Status).To(Equal("unpaid"))
+		Expect(handoff.Result.StructuredContent.Methods).To(Equal([]paymentMethod{{"wechat_pay", "微信支付"}}))
+		Expect(handoff.Result.Content).To(HaveLen(1))
+		Expect(handoff.Result.Content[0].Text).To(ContainSubstring("微信支付"))
+		Expect(handoff.Result.Content[0].Text).NotTo(ContainSubstring("demo-private"))
+
+	})
+	It("asks for a missing nearby fix before geocoding", func() {
+		b := service{runner: NewMockrunner(gomock.NewController(GinkgoT()))}
+		for _, in := range []input{
+			{Keyword: "sample"},
+			{Keyword: "sample", Address: "Demo Area", LocationSource: "current_location"},
+			{Keyword: "sample", City: 1, LocationSource: "coordinates"},
+		} {
+			_, err := b.search(context.Background(), in)
+			Expect(err).To(MatchError(locationNeeded))
+		}
 	})
 	It("fails closed on broken dependencies", func() {
 		m := NewMockrunner(gomock.NewController(GinkgoT()))

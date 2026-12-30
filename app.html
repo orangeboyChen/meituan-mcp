@@ -564,7 +564,13 @@
       function offers(d, params) {
         const list = Array.isArray(d.products) ? d.products : [];
         const page = Number(d.page) || 1;
-        reset("附近团购");
+        const center = new Map([
+          ["current_location", "当前位置附近"],
+          ["coordinates", "指定坐标附近"],
+          ["address", "地址定位点附近"],
+          ["area", "按区域定位点搜索"],
+        ]);
+        reset(center.get(d.location_source) || "团购搜索");
         if (!list.length) node(area, "p", "本页没有符合条件的团购。");
         for (const p of list) {
           const row = node(area, "article", undefined, "row");
@@ -681,8 +687,12 @@
       function checkout(d) {
         const image = safe(d.payment_qr_image, true);
         const link = safe(d.payment_url);
+        const wechat = Array.isArray(d.payment_methods)
+          ? d.payment_methods.some((m) => m?.code === "wechat_pay")
+          : typeof d["WeixinPay-Required"] === "string" &&
+            d["WeixinPay-Required"].trim() !== "";
         const unavailable = d.status === "payment_unavailable" ||
-          (!link && !image && !d["WeixinPay-Required"]);
+          (!link && !image && !wechat);
         reset(unavailable ? "暂无可用付款入口" : "待付款订单");
         area.className = "checkout";
         if (unavailable && d.order_id) {
@@ -695,7 +705,12 @@
           return;
         }
         node(area, "h3", "订单号 " + d.order_id);
+        if (wechat) {
+          node(area, "h3", "微信支付");
+          node(area, "p", "通过独立的微信支付 MCP 授权，尚未扣款。");
+        }
         if (image) {
+          node(area, "p", "扫码付款");
           picture(area, image, "支付二维码", "qr");
         }
         openButton(

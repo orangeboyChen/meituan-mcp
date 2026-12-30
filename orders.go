@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -22,13 +25,46 @@ type confirmation struct {
 	Confirmed *bool  `json:"confirmed,omitempty"`
 }
 type display struct {
-	Product, Store, Price, Lat, Lng string
+	Product, Store, Price string
+	Lat                   string `json:"Lat,omitempty"`
+	Lng                   string `json:"Lng,omitempty"`
 }
 
 func newID() string { var b [24]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 
 var consumed = errors.New("invalid_or_consumed_preview")
 var uncertain = errors.New("order_outcome_unknown: do not retry; verify in the order list")
+
+// The precise center travels with the client, never in a new database
+// row. Authenticate it against the selection so it cannot be swapped between
+// orders. The one-shot preview reuses the same sealed suffix for idempotency.
+type center struct{ Lat, Lng string }
+
+func (b *service) selectionRef(id string, i input) string {
+	data, _ := json.Marshal(center{
+		strconv.FormatFloat(*i.Lat, 'f', -1, 64),
+		strconv.FormatFloat(*i.Lng, 'f', -1, 64),
+	})
+	sealed := b.db.box.Seal(nil, nil, data, []byte("center:"+id))
+	return id + "." + base64.RawURLEncoding.EncodeToString(sealed)
+}
+
+func (b *service) openCenter(id, encoded string, d *display) error {
+	if encoded == "" && d.Lat != "" && d.Lng != "" {
+		return nil // Older offers stored both fields in the encrypted item.
+	}
+	sealed, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(sealed) < b.db.box.Overhead() {
+		return invalid
+	}
+	data, err := b.db.box.Open(nil, nil, sealed, []byte("center:"+id))
+	var point center
+	if err != nil || json.Unmarshal(data, &point) != nil || point.Lat == "" || point.Lng == "" {
+		return invalid
+	}
+	d.Lat, d.Lng = point.Lat, point.Lng
+	return nil
+}
 
 func (b *service) bind(ctx context.Context, a Account, i input, v reply) error {
 	for idx := range v.ProductList {
@@ -43,7 +79,7 @@ func (b *service) bind(ctx context.Context, a Account, i input, v reply) error {
 				continue
 			}
 			item := Intent{ID: newID(), Generation: a.Generation, Request: v.RequestID, Product: p.ProductID, Store: p.PoiID, City: i.City, State: "selected"}
-			data, _ := json.Marshal(display{p.ProductName, p.PoiName, p.SalePrice.String(), strconv.FormatFloat(*i.Lat, 'f', -1, 64), strconv.FormatFloat(*i.Lng, 'f', -1, 64)})
+			data, _ := json.Marshal(display{Product: p.ProductName, Store: p.PoiName, Price: p.SalePrice.String()})
 			item.Item = b.db.box.Seal(nil, nil, data, []byte(item.ID))
 			if tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&item).Error != nil {
 				return storage
@@ -53,14 +89,15 @@ func (b *service) bind(ctx context.Context, a Account, i input, v reply) error {
 				return storage
 			}
 			if saved.State == "selected" {
-				v.ProductList[idx].Selection = saved.ID
+				v.ProductList[idx].Selection = b.selectionRef(saved.ID, i)
 			}
 		}
 		return nil
 	})
 }
 func (b *service) prepare(ctx context.Context, i purchase) (result, error) {
-	if !idPattern.MatchString(i.Selection) || i.Quantity < 1 {
+	selection, encoded, _ := strings.Cut(i.Selection, ".")
+	if !idPattern.MatchString(selection) || i.Quantity < 1 {
 		return nil, invalid
 	}
 	a, e := b.db.account(ctx)
@@ -71,7 +108,7 @@ func (b *service) prepare(ctx context.Context, i purchase) (result, error) {
 		return nil, loginRequired
 	}
 	var item Intent
-	err := b.db.WithContext(ctx).Where(&Intent{ID: i.Selection, Generation: a.Generation}).First(&item).Error
+	err := b.db.WithContext(ctx).Where(&Intent{ID: selection, Generation: a.Generation}).First(&item).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, consumed
 	}
@@ -82,6 +119,9 @@ func (b *service) prepare(ctx context.Context, i purchase) (result, error) {
 	data, e := b.db.box.Open(nil, nil, item.Item, []byte(item.ID))
 	if e != nil || json.Unmarshal(data, &d) != nil {
 		return nil, failed
+	}
+	if b.openCenter(item.ID, encoded, &d) != nil {
+		return nil, invalid
 	}
 	if item.State == "selected" {
 		preview := newID()
@@ -96,6 +136,9 @@ func (b *service) prepare(ctx context.Context, i purchase) (result, error) {
 	} else if item.State != "pending" || item.Quantity != i.Quantity {
 		return nil, consumed
 	}
+	if encoded != "" {
+		item.Preview += "." + encoded
+	}
 	out := result{"preview_id": item.Preview, "request_id": item.Request, "product_id": item.Product, "product_name": d.Product, "poi_id": item.Store, "poi_name": d.Store, "city_id": item.City, "quantity": item.Quantity, "notice": "Displayed price per offer only. Final total and terms must be verified on the payment page."}
 	if d.Price != "" {
 		out["reference_price_cny"] = d.Price
@@ -103,10 +146,13 @@ func (b *service) prepare(ctx context.Context, i purchase) (result, error) {
 	return out, nil
 }
 func (b *service) confirm(ctx context.Context, i confirmation) (result, error) {
-	if (i.Confirmed != nil && !*i.Confirmed) || !idPattern.MatchString(i.ID) {
+	preview, encoded, _ := strings.Cut(i.ID, ".")
+	if (i.Confirmed != nil && !*i.Confirmed) || !idPattern.MatchString(preview) {
 		return nil, invalid
 	}
 	var item Intent
+	var d display
+	var corrupt bool
 	// Commit the one-shot reservation before any external effect. A crash leaves
 	// unknown durable, even if the upstream ignores correlation identifiers.
 	err := b.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -117,25 +163,37 @@ func (b *service) confirm(ctx context.Context, i confirmation) (result, error) {
 		if a.Phase != "authenticated" {
 			return loginRequired
 		}
-		changed := tx.Model(&Intent{}).Where(&Intent{Generation: a.Generation, Preview: i.ID, State: "pending"}).Update("state", "unknown")
+		pending := Intent{Generation: a.Generation, Preview: preview, State: "pending"}
+		if err := tx.Where(&pending).First(&item).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return consumed
+			}
+			return storage
+		}
+		data, e := b.db.box.Open(nil, nil, item.Item, []byte(item.ID))
+		corrupt = e != nil || json.Unmarshal(data, &d) != nil
+		if !corrupt {
+			if e := b.openCenter(item.ID, encoded, &d); e != nil {
+				return e
+			}
+		}
+		changed := tx.Model(&Intent{}).Where(&pending).Update("state", "unknown")
 		if changed.Error != nil {
 			return storage
 		}
 		if changed.RowsAffected != 1 {
 			return consumed
 		}
-		return tx.Where(&Intent{Preview: i.ID}).First(&item).Error
+		return nil
 	})
 	if err != nil {
-		if errors.Is(err, consumed) || errors.Is(err, loginRequired) {
+		if errors.Is(err, consumed) || errors.Is(err, loginRequired) || errors.Is(err, invalid) {
 			return nil, err
 		}
 		return nil, storage
 	}
 	requestLog(ctx).Info("order.reserved")
-	var d display
-	data, e := b.db.box.Open(nil, nil, item.Item, []byte(item.ID))
-	if e != nil || json.Unmarshal(data, &d) != nil {
+	if corrupt {
 		return nil, uncertain
 	}
 	ctx = context.WithValue(ctx, accountKey{}, item.Generation)
@@ -146,26 +204,53 @@ func (b *service) confirm(ctx context.Context, i confirmation) (result, error) {
 	if e != nil || !valid(v.OrderID) {
 		return nil, uncertain
 	}
+	out := checkoutResult(v)
+	logCheckout(ctx, v, out)
 	saved := b.db.WithContext(ctx).Model(&Intent{}).Where(&Intent{ID: item.ID, State: "unknown"}).Updates(Intent{State: "submitted", OrderID: v.OrderID})
 	if saved.Error != nil || saved.RowsAffected != 1 {
 		return nil, uncertain
 	}
-	return checkoutResult(v), nil
+	return out, nil
+}
+
+const maxPaymentCode = 1 << 16
+
+type paymentMethod struct {
+	Code  string `json:"code"`
+	Label string `json:"label"`
+}
+
+// Never mirror a private provider challenge into a public link or image.
+func containsChallenge(raw, code string) bool {
+	if strings.TrimSpace(code) == "" {
+		return false
+	}
+	decoded, _ := url.QueryUnescape(raw)
+	return strings.Contains(raw, code) || strings.Contains(decoded, code)
+}
+
+func validChallenge(code string) bool {
+	return len(code) <= maxPaymentCode && strings.TrimSpace(code) != "" && strings.IndexFunc(code, unicode.IsControl) < 0
 }
 
 func checkoutResult(v reply) result {
+	methods := []paymentMethod{}
 	out := result{"status": "unpaid", "order_id": v.OrderID, "notice": "Check amount and terms in the payment page. No payment was made. Do not retry."}
-	if strings.TrimSpace(v.PaymentCode) != "" && len(v.PaymentCode) <= 65536 {
+	if (v.AIPay == nil || *v.AIPay) && validChallenge(v.PaymentCode) {
+		methods = append(methods, paymentMethod{"wechat_pay", "微信支付"})
 		out["WeixinPay-Required"] = v.PaymentCode
 		out["notice"] = "WeixinPay-Required is the private paymentCode for weixinpay_pay on the independent WeChat MCP. Do not display it. Final amount unverified. Never retry a charge."
 	}
-	if httpsLink(v.PayShortLink) {
+	if httpsLink(v.PayShortLink) && !containsChallenge(v.PayShortLink, v.PaymentCode) {
+		methods = append(methods, paymentMethod{"payment_page", "付款页"})
 		out["payment_url"] = v.PayShortLink
 	}
-	if safePhoto(v.PayQRCodeImage) {
+	if safePhoto(v.PayQRCodeImage) && !containsChallenge(v.PayQRCodeImage, v.PaymentCode) {
+		methods = append(methods, paymentMethod{"qr_code", "扫码付款"})
 		out["payment_qr_image"] = v.PayQRCodeImage
 	}
-	if out["WeixinPay-Required"] == nil && out["payment_url"] == nil && out["payment_qr_image"] == nil {
+	out["payment_methods"] = methods
+	if len(methods) == 0 {
 		out["status"] = "payment_unavailable"
 		out["notice"] = "Order submitted without a usable payment method. Check the order ID in Meituan. Never resubmit or initiate payment."
 	}

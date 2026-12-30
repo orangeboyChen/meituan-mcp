@@ -92,3 +92,42 @@ func TestCheckoutRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateChallengeIsNotALink(t *testing.T) {
+	out := checkoutResult(reply{OrderID: "Sample", PaymentCode: "private-demo", PayShortLink: "https://checkout.example.invalid/p?code=private%2Ddemo", PayQRCodeImage: "https://p0.meituan.net/private-demo.png"})
+	card, _, err := cardResult("confirm_order", out)
+	if err != nil || out["payment_url"] != nil || out["payment_qr_image"] != nil || strings.Contains(card.Content[0].(*mcp.TextContent).Text, "private") {
+		t.Fatal("private challenge duplicated into manual checkout")
+	}
+}
+
+func TestPaymentMethods(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		response reply
+		want     string
+	}{
+		{reply{AIPay: &on}, ""},
+		{reply{AIPay: &on, PaymentCode: "   "}, ""},
+		{reply{AIPay: &on, PaymentCode: "demo-private"}, "wechat_pay"},
+		{reply{AIPay: &off, PayShortLink: "https://checkout.example.invalid/manual"}, "payment_page"},
+		{reply{AIPay: &on, PayQRCodeImage: "https://p0.meituan.net/demo.png"}, "qr_code"},
+		{reply{AIPay: &on, PaymentCode: "demo-private", PayShortLink: "https://checkout.example.invalid/manual", PayQRCodeImage: "https://p0.meituan.net/demo.png"}, "wechat_pay,payment_page,qr_code"},
+	} {
+		tc.response.OrderID = "test"
+		out := checkoutResult(tc.response)
+		card, _, err := cardResult("confirm_order", out)
+		if err != nil {
+			t.Fatal("missing fallback")
+		}
+		var codes []string
+		for _, method := range out["payment_methods"].([]paymentMethod) {
+			codes = append(codes, method.Code)
+		}
+		visible := card.Content[0].(*mcp.TextContent).Text
+		if strings.Join(codes, ",") != tc.want || strings.Contains(visible, "demo-private") ||
+			strings.Contains(visible, "微信支付") != strings.Contains(tc.want, "wechat_pay") {
+			t.Fatal("checkout route mismatch", tc.want)
+		}
+	}
+}

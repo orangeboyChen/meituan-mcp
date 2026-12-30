@@ -75,8 +75,18 @@ API_KEY requires at least 32 characters. One Bearer key grants access to six bus
 
 | Discovery tool | CLI and result |
 | --- | --- |
-| search_products | Supply keyword with either a city-qualified address or lat, lng and positive city_id. location-by-address --address supplies cityId, lat and lng. search --keyword … --lat … --lng … --city-id … returns productList. Use only user-provided locations. |
+| search_products | For nearby searches prefer a current user-authorized host fix (lat, lng and positive city_id). Otherwise ask for a user-selected point or specific city-qualified address or landmark. For explicit area searches use the requested city or district. location-by-address --address supplies cityId, lat and lng. search --keyword … --lat … --lng … --city-id … returns productList. Use only user-provided locations. |
 | hotwords | hotword --city-id returns hotWords. |
+
+### Search center
+
+Set `location_source` to describe the supplied center. For “near me” use `current_location` with a fresh host fix shared with permission. An explicit pin uses `coordinates`. Both require lat, lng and a matching city_id. Never substitute a guessed coordinate, IP location or administrative center. When the host cannot supply a fix, ask for a pin or a specific place before invoking search. A named destination uses `address`. When the user explicitly wants a city or district as a whole, pass its name as address with `area`. Distances then refer to the geocoded area point.
+
+Existing calls without a source return `coordinates` or `address` based on the supplied fields. A location_required response asks for clarification before any location lookup. The gateway cannot verify a host's consent or freshness declaration. It does not request device permissions, use a last-known location or echo the address or coordinates. Keep location arguments private when paging.
+
+New searches keep the precise center out of PostgreSQL. Carry `selection_id` and `preview_id` unchanged. These opaque IDs contain authenticated ciphertext bound to the selected offer. The adapter still requires the center for an explicitly requested order. Older previews continue to read their original encrypted payload. The host and CLI process receive the location in their inputs, so disable input capture and process-argument recording.
+
+Look up `search.center` by trace_id. The source is a bounded input category. The reason identifies a direct fix, geocoding, missing data or rejected inputs. Only explicit address and area searches use location-by-address. No host geolocation is requested by the gateway and there is no automatic fallback to a city center.
 
 Search accepts optional page (default 1), page_size (default 10) and max_distance_km (default 8). Omitted flags retain CLI defaults. On the first page omit cursors. When is_last_page is false, increment page and pass both query_id and request_id from the previous response unchanged. Preserve keyword, location, size and distance. Stop if either cursor is missing. Cursor values must be nonempty, without whitespace, control characters or a leading hyphen. Metadata (page, page_size, is_last_page, query_id and request_id) is reported when supplied.
 
@@ -106,6 +116,8 @@ The operator adapter must support get-device-token, auth-get-code (type auth_lin
 1. Use selection_id from an authenticated search result with a request ID, product and store. prepare_order binds the selection and quantity to a preview ID. The displayed offer price is indicative. No final quote is available.
 2. For a requested order, pass preview_id to confirm_order once. The operator must supply an adapter whose order command creates an unpaid order only. The gateway checks the payment mode, obtains a device identifier from the restored session, and passes the bound product, store, city, quantity, coordinates and device UUID to order. Unknown or inconsistent modes fail closed. No payment or coupon command follows. The device UUID has no assumed deduplication semantics.
 3. Show the returned order ID and available HTTPS payment link and QR image privately. Never generate a QR from a payment link. Verify the final amount and terms on the payment page. Manual checkout is always available when the adapter supplies a link or image.
+
+The returned `payment_methods` array contains public code and label pairs for this order: `wechat_pay` (微信支付), `payment_page` (付款页), and `qr_code` (扫码付款). A mode check or unpaid status alone never establishes WeChat availability. A generic merchant link or image identifies a manual entry point only. Rendering a result performs no payment operation. Correlate `checkout.routes` with `mcp.tool` via trace_id. Mode is the adapter flag, not a payment receipt. challenge_present, page_present and qr_present describe presence while has_wechat, has_page and has_qr describe usable routes. Fixed reason codes explain missing or rejected methods. These fields never include payment data or account identifiers. Keep the existing private structured handoff out of transcripts and logs.
 
 If the order has no usable payment challenge, trusted link or QR image, confirm_order returns `payment_unavailable` with the existing order ID. Check that order in Meituan. Never submit it again. Without an independently verified final amount, do not initiate payment.
 
