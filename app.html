@@ -586,14 +586,10 @@
             count.setAttribute("aria-label", p.productName + " 购买份数");
             button(
               controls,
-              "选购",
+              "下单",
               () => {
                 if (!count.reportValidity() || !count.value) return;
-                call(
-                  "prepare_order",
-                  { selection_id: p.selection_id, quantity: count.valueAsNumber },
-                  (v) => preview(v, () => offers(d, params)),
-                );
+                placeOrder(p.selection_id, count.valueAsNumber);
               },
               "primary",
             );
@@ -664,47 +660,23 @@
           if (!info.childNodes.length && !match) ticket.remove();
         }
       }
-      function preview(d, back) {
-        reset("核对订单");
+      async function placeOrder(selection_id, quantity) {
+        const current = epoch;
+        let preview;
+        await call("prepare_order", { selection_id, quantity }, (v) => {
+          preview = v;
+        });
+        if (preview?.preview_id && current === epoch && !closed) {
+          await call("confirm_order", { preview_id: preview.preview_id }, checkout, true);
+        }
+      }
+      function preview(d) {
+        reset("订单预览");
         node(area, "h3", d.product_name);
         node(area, "p", d.poi_name);
-        const lines = node(area, "dl");
-        for (const [label, value] of [
-          ["参考单价", money(d.reference_price_cny)],
-          ["数量", d.quantity + " 份"],
-          ["确认截止", clock(d.expires)],
-        ]) {
-          node(lines, "dt", label);
-          node(lines, "dd", value);
-        }
-        const bar = node(area, "div", undefined, "actions");
-        const submit = button(
-          bar,
-          "确认创建待付款订单",
-          () => {
-            if (Date.now() >= end) {
-              expire();
-              return;
-            }
-            submit.disabled = true;
-            call(
-              "confirm_order",
-              { preview_id: d.preview_id, confirmed: true },
-              checkout,
-              true,
-            );
-          },
-          "primary",
-        );
-        const end = Date.parse(d.expires);
-        function expire() {
-          submit.disabled = true;
-          alertBox.textContent = "预览已过期，请重新选择商品。";
-        }
-        if (!Number.isFinite(end) || end <= Date.now()) expire();
-        else
-          expiresTimer = setTimeout(expire, Math.min(90000, end - Date.now()));
-        if (back) button(bar, "取消", back);
+        node(area, "p", money(d.reference_price_cny) + " × " + d.quantity + " 份");
+        button(node(area, "div", undefined, "actions"), "下单", () =>
+          call("confirm_order", { preview_id: d.preview_id }, checkout, true), "primary");
       }
       function checkout(d) {
         const image = safe(d.payment_qr_image, true);

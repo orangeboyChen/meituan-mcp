@@ -132,7 +132,7 @@ func cardResult(name string, out result) (*mcp.CallToolResult, any, error) {
 	case "claim_coupons":
 		text = fmt.Sprintf("新领 %v 张券", out["new_count"])
 	case "prepare_order":
-		text = "请核对商品、门店、数量和参考价，确认后才创建待付款订单。"
+		text = fmt.Sprintf("%v × %v 份", out["product_name"], out["quantity"])
 	case "confirm_order":
 		text = "已创建待付款订单。"
 		if out["status"] == "payment_unavailable" {

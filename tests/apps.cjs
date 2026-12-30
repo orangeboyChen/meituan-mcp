@@ -26,7 +26,6 @@ const products = [
 ];
 const preview = {
   preview_id: "P",
-  expires: until,
   product_name: "Sample",
   poi_name: "Demo",
   reference_price_cny: "9.50",
@@ -179,17 +178,13 @@ const pilot = async () => {
     await show("offers", { products });
     await frame.getByRole("spinbutton").fill("2");
     assert.deepEqual(await actions(), []);
-    await press(/选购/);
-    await waitForText("核对订单");
-    assert.deepEqual(await actions(), [
-      { name: "prepare_order", arguments: { selection_id: "s", quantity: 2 } },
-    ]);
-    await press(/确认创建待付款订单/);
+    await press(/^下单$/);
     await waitForText("订单号 X");
     await clean();
+    assert.deepEqual((await actions())[0], { name: "prepare_order", arguments: { selection_id: "s", quantity: 2 } });
     assert.deepEqual((await actions())[1], {
       name: "confirm_order",
-      arguments: { preview_id: "P", confirmed: true },
+      arguments: { preview_id: "P" },
     });
     assert.equal((await actions()).length, 2);
     await press(/打开付款页/);
@@ -211,9 +206,12 @@ const pilot = async () => {
     assert.equal(await frame.locator("button,img").count(), 0);
     assert.equal(await frame.getByText("synthetic-only").count(), 0);
     assert.equal((await actions()).length, 0);
-    await show("preview", { ...preview, expires: "2001-01-01T00:00:00Z" });
-    await waitForText("预览已过期");
-    assert.equal(await frame.getByRole("button").first().isDisabled(), true);
+    await show("preview", preview);
+    await waitForText("订单预览");
+    assert.deepEqual(await actions(), []);
+    await press(/^下单$/);
+    await waitForText("订单号 X");
+    assert.deepEqual(await actions(), [{ name: "confirm_order", arguments: { preview_id: "P" } }]);
     await show("coupons", {
       new_count: 1,
       coupons: [
