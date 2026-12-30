@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -189,6 +190,36 @@ func TestChallengeRejectionReasons(t *testing.T) {
 		}
 		if _, _, err := cardResult("login", result{"authorization_url": tc.raw}); err != failed {
 			t.Fatal("session and card policies differ", tc.reason)
+		}
+	}
+}
+
+func TestStatePairDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	v := vault{files: [2]string{"private-demo-a", "private-demo-b"}}
+	for _, tc := range []struct{ first, second, code string }{
+		{`{"session":"private-demo"}`, "", "file_missing"},
+		{`{"session":"private-demo"}`, `private-demo`, "invalid_json"},
+		{`{"session":"private-demo"}`, `{"device_token":""}`, "invalid_device"},
+		{`{"device_token":"private-demo"}`, `{"device_token":"other"}`, "ambiguous_device"},
+		{`{"device_token":"private-demo","other":{"device_token":"different"}}`, `{"state":true}`, "invalid_device"},
+		{`{"session":"private-demo"}`, `{"metadata":true}`, "missing_device"},
+		{`{"session":null}`, `{"adapter":{"device_token":"private-demo"}}`, "empty"},
+	} {
+		for i, raw := range []string{tc.first, tc.second} {
+			if raw != "" && os.WriteFile(filepath.Join(dir, v.files[i]), []byte(raw), 0600) != nil {
+				t.Fatal("fixture setup")
+			}
+		}
+		var buf bytes.Buffer
+		ctx := context.WithValue(context.Background(), requestLogKey{}, slog.New(slog.NewJSONHandler(&buf, nil)))
+		sealed, err := v.capture(ctx, command{state: dir}, "private-demo")
+		if err != credentials || len(sealed) != 0 {
+			t.Fatal("unsafe pair accepted", tc.code)
+		}
+		var line map[string]any
+		if json.Unmarshal(buf.Bytes(), &line) != nil || line["msg"] != "session.capture" || line["code"] != tc.code || strings.Contains(buf.String(), "private-demo") || strings.Contains(buf.String(), dir) {
+			t.Fatal("unsafe or missing capture classification", tc.code)
 		}
 	}
 }

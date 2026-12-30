@@ -20,6 +20,9 @@ func TestImmediateLogin(t *testing.T) {
 		t.Fatal("fixture setup")
 	}
 	store := testVault(t, command{path, t.TempDir(), []string{control}})
+	// The adapter writes the session first in the configured pair, with
+	// device state in the other file. Restoration must preserve both names.
+	store.files = [2]string{"b.json", "a.json"}
 	srv := httptest.NewServer(handler(store, "client"))
 	defer srv.Close()
 	defer os.Remove(hold)
@@ -106,4 +109,41 @@ func TestImmediateLogin(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	read("authenticated")
+	srv.Close()
+	// Use a new database connection and gateway with the same synthetic key.
+	reopened, err := openStore(os.Getenv("TEST_DATABASE_URL"), strings.Repeat("A", 43)+"=", store.NamingStrategy.TableName(""))
+	if err != nil {
+		t.Fatal("cannot reopen fixture")
+	}
+	pool, _ := reopened.DB.DB()
+	defer pool.Close()
+	restarted := &vault{reopened, store.cmd, store.files}
+	if _, err := restarted.Run(context.Background(), "get-token"); err != nil {
+		t.Fatal("device file not restored under the original name")
+	}
+	srv = httptest.NewServer(handler(restarted, "client"))
+	defer srv.Close()
+	body.Result.Meta.Link = ""
+	probe := login()
+	defer probe.Body.Close()
+	if json.NewDecoder(probe.Body).Decode(&body) != nil || body.Result.StructuredContent.Status != "authenticated" || body.Result.Meta.Link != "" {
+		t.Fatal("restored session triggered a second challenge")
+	}
+	req, _ := http.NewRequest("POST", srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_products","arguments":{"keyword":"sample","lat":0,"lng":0,"city_id":1}}}`))
+	req.Header.Set("Authorization", "Bearer client")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Content-Type", "application/json")
+	found, err := client.Do(req)
+	if err != nil {
+		t.Fatal("search failed after restart")
+	}
+	defer found.Body.Close()
+	var search struct {
+		Result struct {
+			Output struct{ Products []product } `json:"structuredContent"`
+		}
+	}
+	if json.NewDecoder(found.Body).Decode(&search) != nil || len(search.Result.Output.Products) != 1 || search.Result.Output.Products[0].Selection == "" {
+		t.Fatal("authenticated search did not bind a selection")
+	}
 }

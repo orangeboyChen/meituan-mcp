@@ -137,53 +137,83 @@ func (v *vault) home(a Account) (command, error) {
 	return c, nil
 }
 
-func (v *vault) capture(c command, generation string) ([]byte, error) {
-	var pair [2]json.RawMessage
-	root, e := os.OpenRoot(c.state)
-	if e != nil {
+// The adapter owns the file names. Infer roles from content without
+// changing the array positions used to restore previously sealed pairs.
+func stateRole(fields map[string]any) string {
+	objects := []map[string]any{fields}
+	for _, value := range fields {
+		if nested, ok := value.(map[string]any); ok {
+			objects = append(objects, nested)
+		}
+	}
+	id := ""
+	for _, object := range objects {
+		raw, exists := object["device_token"]
+		if !exists {
+			continue
+		}
+		value, ok := raw.(string)
+		if !ok || !valid(value) || (id != "" && id != value) {
+			return "invalid_device"
+		}
+		id = value
+	}
+	if id != "" {
+		return "device"
+	}
+	for _, value := range fields {
+		if value != nil && value != "" {
+			return "session"
+		}
+	}
+	return "empty"
+}
+
+func (v *vault) capture(ctx context.Context, c command, generation string) ([]byte, error) {
+	reject := func(code string) ([]byte, error) {
+		requestLog(ctx).Warn("session.capture", "code", code)
 		return nil, credentials
 	}
+	root, err := os.OpenRoot(c.state)
+	if err != nil {
+		return reject("root_unavailable")
+	}
 	defer root.Close()
+	var pair [2]json.RawMessage
+	var roles [2]string
 	for i, path := range v.files {
-		info, e := root.Lstat(path)
-		if e != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
-			return nil, credentials
+		info, err := root.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return reject("file_missing")
 		}
-		data, e := root.ReadFile(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+			return reject("file_invalid")
+		}
+		data, err := root.ReadFile(path)
+		if err != nil {
+			return reject("read_failed")
+		}
 		var fields map[string]any
-		if e != nil || json.Unmarshal(data, &fields) != nil || len(fields) == 0 {
-			return nil, credentials
+		if json.Unmarshal(data, &fields) != nil {
+			return reject("invalid_json")
 		}
-		if i == 1 {
-			complete := false
-			for _, value := range fields {
-				if value != nil && value != "" {
-					complete = true
-				}
-			}
-			if !complete {
-				return nil, credentials
-			}
-		}
-		if i == 0 {
-			id, _ := fields["device_token"].(string)
-			for _, entry := range fields {
-				if nested, ok := entry.(map[string]any); ok {
-					if value, ok := nested["device_token"].(string); ok {
-						if id != "" && id != value {
-							return nil, credentials
-						}
-						id = value
-					}
-				}
-			}
-			if !valid(id) {
-				return nil, credentials
-			}
+		roles[i] = stateRole(fields)
+		switch roles[i] {
+		case "empty", "invalid_device":
+			return reject(roles[i])
 		}
 		pair[i] = data
 	}
-	data, _ := json.Marshal(pair)
+	if roles[0] == roles[1] {
+		if roles[0] == "device" {
+			return reject("ambiguous_device")
+		}
+		return reject("missing_device")
+	}
+	data, err := json.Marshal(pair)
+	if err != nil {
+		return reject("encode_failed")
+	}
 	return v.box.Seal(nil, nil, data, []byte(generation)), nil
 }
 
@@ -220,7 +250,7 @@ func (v *vault) Run(ctx context.Context, args ...string) (reply, error) {
 		if problem != nil {
 			return nil
 		}
-		sealed, e := v.capture(c, a.Generation)
+		sealed, e := v.capture(ctx, c, a.Generation)
 		if e != nil {
 			problem = credentials
 			return (&database{tx, v.box}).expireAuthenticated(ctx, a.Generation)

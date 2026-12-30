@@ -248,7 +248,7 @@ func (l *loginSession) verify(ctx context.Context, c command, a Account) result 
 			return l.finish(ctx, a, "failed", nil)
 		}
 	}
-	sealed, err := l.store.capture(c, a.Generation)
+	sealed, err := l.store.capture(ctx, c, a.Generation)
 	if err != nil {
 		return l.finish(ctx, a, "failed", nil)
 	}
